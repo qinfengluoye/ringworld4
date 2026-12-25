@@ -1,8 +1,8 @@
-import {context,chatKey,readSources,linkSources,material,recent,candidates,fingerprint,getIssue,putIssue,uid} from './sources.js?v=1.5.0';
-import {makeClient,defaults,profiles,remember,hasKey,endpoint,validateConfig,readModels} from './client.js?v=1.5.0';
-import {columns,themes,prepareBooks,bookInfo,planIssue,rawBooks,makeColumn,peopleFor,presets,lens} from './press.js?v=1.5.0';
-import {openKnots,topicKnots} from './knots.js?v=1.5.0';
-import {icon,landscape,rail} from './art.js';
+import {context,chatKey,readSources,linkSources,material,recent,candidates,fingerprint,getIssue,putIssue,uid} from './sources.js?v=1.6.0';
+import {makeClient,defaults,profiles,remember,hasKey,endpoint,validateConfig,readModels} from './client.js?v=1.6.0';
+import {columns,themes,prepareBooks,bookInfo,planIssue,rawBooks,makeColumn,peopleFor,presets,lens,scenario,branchFor,levels,chooseLayer,deriveEvent,articleFocus} from './press.js?v=1.6.0';
+import {openKnots,topicKnots} from './knots.js?v=1.6.0';
+import {icon,landscape,rail} from './art.js?v=1.6.0';
 
 const NS='huanshijie_press';
 const esc=x=>String(x??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
@@ -28,7 +28,7 @@ function launch() {
     const root=host.attachShadow({mode:'open'});
     const $=s=>root.querySelector(s);
     const cssURL=new URL('./style.css',import.meta.url);
-    cssURL.searchParams.set('v','1.5.0');
+    cssURL.searchParams.set('v','1.6.0');
     const style=`<link rel="stylesheet" href="${esc(cssURL.href)}">`;
     root.innerHTML=style+`<button type="button" class="float" aria-label="展开环世界，按住可拖动" title="打开环世界 · 按住拖动"><span class="float-face">${icon('paper',20)}</span></button>
     <section class="panel" role="dialog" aria-label="环世界社会讯息" tabindex="-1" hidden><aside><nav aria-label="栏目">${columns.map((c,i)=>
@@ -46,7 +46,7 @@ function launch() {
     let current=null,epoch=0,job=null,fold=null,state=null,noticeTimer;
     const viewIssue=()=>state.record.issue;
     const selected=()=>viewIssue()?.sections?.[state.idx];
-    const pageKey=()=>[state.page,state.idx,state.page==='people'?state.item:0].join('/');
+    const pageKey=()=>[state.page,state.idx,['people','event'].includes(state.page)?state.item:0].join('/');
     const savePosition=()=>{if(state)state.positions[pageKey()]=pane.scrollTop;};
     const dataKey=key=>cfg.space+'/'+(key||'unbound');
     async function storeRecord(){
@@ -131,6 +131,7 @@ function launch() {
             case 'proof':proof();break;
             case 'edition':edition();break;
             case 'rename':rename();break;
+            case 'event':eventPage();break;
             case 'people':people();break;
             default:feed();
         }
@@ -156,7 +157,7 @@ function launch() {
     }
     let modelList=null;
     function settings(){
-        bar('API 设置','<span class="release">v1.5.0</span>','back');
+        bar('API 设置','<span class="release">v1.6.0</span>','back');
         const c=context(), modes={direct:'自定义 API · 浏览器直连'};
         if(c.providerRequests?.send&&c.providerRequests?.createKeyButton&&c.providerRequests?.hasKey)modes.managed='自定义 API · 酒馆托管';
         if(typeof c.generateRaw==='function')modes.current='跟随酒馆当前连接';
@@ -486,15 +487,16 @@ function launch() {
         if($('#knotsReport'))$('#knotsReport').textContent=owner.knots.report;
         return session;
     }
-    async function memoryFor(t,d,idx,names,news){
+    async function memoryFor(t,d,idx,names,news,mode='people'){
         if(!state.record.knotsOn)return;
         const session=await sessionFor(t,d);
         const col=columns[idx],angle=lens(d,idx);
-        const focus=news?[news.title,news.tag,news.text,news.where,news.by,news.back].join(' '):[d.place,d.medium,d.view,col.name,...col.tags].join(' ');
+        const withProjection=mode==='people'||mode==='ending';
+        const focus=news?[news.title,news.tag,news.text,news.where,news.by,news.back,withProjection?articleFocus(news):''].join(' '):[d.place,d.medium,d.view,col.name,...col.tags].join(' ');
         const mem=await topicKnots(session,{focus,topic:[d.time,d.place,d.medium,d.view,col.name,...col.tags,...angle.terms].join(' '),
-            limit:state.record.knotsLimit||6000,avoid:news?[]:names});
+            limit:state.record.knotsLimit||6000,avoid:news&&mode==='people'?[]:names});
         mem.check();
-        state.memoryNote='。上次选入 '+mem.text.length+' 字，用于'+(news?'人物推演':'「'+col.name+'」采写')+(mem.partial&&!state.knots.partial?'（部分可读）':'');
+        state.memoryNote='。上次选入 '+mem.text.length+' 字，用于'+(news?(mode==='people'?'人物推演':'事件推演'):'「'+col.name+'」采写')+(mem.partial&&!state.knots.partial?'（部分可读）':'');
         return mem;
     }
     function checkKnots(){
@@ -551,7 +553,7 @@ function launch() {
         ${memoryUI()}
         <p>${d.manualTime?'本期时间经手动填写或修改。':clockLines(d.clocks)}</p>
         ${hint(printed?'公开事件收录于「'+columns[d.spot.index].name+'」 · '+printed.title:d.spot&&!d.sections[d.spot.index]?'待「'+columns[d.spot.index].name+'」采写时核对公开事件。':'本期没有刊登聊天事件。')}
-        ${hint('已读 '+Object.keys(d.sections).length+' / 13 栏。刷新单栏沿用本期时间。若剧情已前进，可按最新楼层重新定刊。')}
+        ${hint('已读 '+Object.keys(d.sections).length+' / '+columns.length+' 栏。刷新单栏沿用本期时间。若剧情已前进，可按最新楼层重新定刊。')}
         ${act('new','跟随最新楼层出新一期','primary wide')}
         ${act('updateDesk',icon('refresh',16)+'更新世界书','secondary wide')}
         ${hint('更新后可核对新资料。确认新一期并成功出刊前，原刊保持不变。')}
@@ -623,7 +625,7 @@ function launch() {
     }
     const tones=['','sand','blue','lilac'];
     function newsHTML(a,i,dark) {
-        const kind=dark?a.kind:a.tag;
+        const kind=dark?a.kind:a.tag,worked=!!a.paths||!!a.endings?.length;
         return `<div class="meta"><span><b>${String(i+1).padStart(2,'0')}</b>${esc(dark?a.where+' · 暗面':a.when+' · '+a.where)}</span>
             ${act('flip',icon('flip',20)+(dark?'明面':'暗面'),'flip',`data-i="${i}" aria-pressed="${dark}"`)}</div>
             <h3>${esc(a.title)}</h3>
@@ -632,8 +634,129 @@ function launch() {
             <p class="copy">${esc(dark?a.back:a.text)}</p>
             ${!dark&&a.seed?'<div class="seed"><b>取材</b>'+esc(a.seed)+'</div>':''}
             ${dark&&a.aside?'<div class="seed"><b>追问</b>'+esc(a.aside)+'</div>':''}
+            ${projectionStrip(a,i,dark)}
             <div class="bottom"><span class="pill ${dark?'sand':tones[i%4]}">${esc(kind)}</span>
-            ${act('people',icon('group',19)+'可能性'+icon('right',14),'person-link',`data-i="${i}"`)}</div>`;
+            ${act('event',icon('rise',17)+'推演','event-link'+(worked?' worked':''),`data-i="${i}" title="事态升级、暗流涌动与后续" aria-label="第 ${i+1} 则推演，事态升级、暗流涌动与后续"`)}
+            ${act('people',icon('group',17)+'可能性','person-link',`data-i="${i}"`)}</div>`;
+    }
+    // The folded news card always prints the original text first.
+    function projectionStrip(a,i,dark){
+        const {rise,tide,up,down}=scenario(a);
+        const snippet=dark?down?.layers[0]:up?.title;
+        if(!snippet)return '';
+        const label=dark?levels.tide[tide]:levels.rise[rise];
+        return act('event','<span>推演 · '+label+'</span><b>'+esc(snippet)+'</b>'+icon('right',15),
+            'projection-strip '+(dark?'cool':'warm'),`data-i="${i}" data-jump="${dark?'tide':'rise'}"`);
+    }
+    function eventPicker(a,which){
+        const rise=which==='rise',label=rise?'事态升级':'暗流涌动',picked=scenario(a)[which];
+        const buttons=levels[which].slice(1).map((text,i)=>{
+            const n=i+1,done=!!a.paths?.choices?.[which+n];
+            const desc=done?'已保存，点按查看':'点按推演，会调用一次 API';
+            return act('level',text,'event-level'+(done?' saved':''),
+                `data-layer="${which}" data-i="${n}" aria-pressed="${picked===n}" title="${desc}" aria-label="${label}，${text}，${desc}"`);
+        }).join('');
+        return `<div class="event-picker ${rise?'warm':'cool'}">
+            <div class="event-label"><h3>${icon(which,19)}${label}</h3>
+            ${picked?act('level',rise?'恢复原状':'只看原暗面','link',`data-layer="${which}" data-i="0"`):
+            '<small>'+(rise?'扩大影响范围':'加深内部矛盾')+'</small>'}</div>
+            <div class="level-set" role="group" aria-label="${label}">${buttons}</div>
+            </div>`;
+    }
+    function sectionHead(kind,heading,marker){
+        return `<div class="event-label"><h3>${icon(kind,19)}${esc(heading)}</h3><small>${esc(marker)}</small></div>`;
+    }
+    function detailLine(title,text){
+        return `<div class="case-line"><b>${esc(title)}</b><p class="copy">${esc(text)}</p></div>`;
+    }
+    function endingHTML(b){
+        if(!b?.endings?.length)return '';
+        const v=b.endCursor||0,end=b.endings[v],count=b.endings.length;
+        return `<section class="case-block finish" id="result-ending">
+            ${sectionHead('time','推演后续','假设结局')}
+            ${detailLine('谁来担责',end.duty)}
+            <div class="case-line"><b>谁来解决</b>
+            ${end.actions.map(x=>`<div class="measure"><strong>${esc(x.who)}</strong><p class="copy">${esc(x.did)}</p><p class="outcome">${esc(x.result)}</p></div>`).join('')}</div>
+            ${detailLine('波及范围',end.reach)}
+            ${detailLine('多久平息',end.settled)}
+            ${detailLine('留下的变化',end.legacy)}
+            ${count>1?`<div class="page-history">${act('pastEnd',icon('left',16),'link','aria-label="上一个后续" data-i="-1"'+(v?'':' disabled'))}
+                后续 ${v+1} / ${count} ${act('pastEnd',icon('right',16),'link','aria-label="下一个后续" data-i="1"'+(v===count-1?' disabled':''))}</div>`:''}
+            ${act('newEnd',icon('refresh',16)+'换个后续','secondary wide')}
+            </section>`;
+    }
+    function eventPage(){
+        const a=selected()[state.item],b=branchFor(a);
+        const {rise,tide,up,down}=scenario(a);
+        bar('事件推演',rise||tide?act('resetEvent','还原两项','action'):'','returnFeed');
+        pane.innerHTML=`<div class="event-page">
+            <details class="event-source"><summary>
+                <span>${esc(a.tag)} · ${esc(a.when)} · ${esc(a.where)}</span>
+                <strong>${esc(a.title)}${icon('down',15)}</strong></summary>
+                <p class="copy">${esc(a.text)}</p>
+                <details><summary>原暗面 · ${esc(a.by)}</summary><p class="copy">${esc(a.back)}</p></details>
+            </details>
+            ${eventPicker(a,'rise')}
+            ${eventPicker(a,'tide')}
+            <div class="event-actions">${act('ending',icon('time',16)+(b?.endings?.length?'查看后续':'推演后续'),'primary')}
+            ${act('people',icon('group',17)+'人物可能性','secondary',`data-i="${state.item}"`)}</div>
+            <p class="case-tip">每档首次点选即推演，小点表示已保存。可只选一项，也可直接推演原事后续。</p>
+            ${up?`<section class="case-block warm" id="result-rise">
+            ${sectionHead('rise',levels.rise[rise],'事态推演')}
+            <h3 class="case-title">${esc(up.title)}</h3>
+            <p class="copy">${esc(up.change)}</p>
+            ${detailLine('谁受影响',up.impact)}
+            ${detailLine('身在现场',up.choice)}</section>`:''}
+            ${down?`<section class="case-block cool" id="result-tide">
+            ${sectionHead('tide',levels.tide[tide],'暗流推演')}
+            <details class="prior"><summary>原暗面 · ${esc(a.by)}</summary><p class="copy">${esc(a.back)}</p></details>
+            ${down.layers.map((text,i)=>detailLine('第'+['一','二','三'][i]+'层',text)).join('')}
+            ${detailLine('可追查的线索',down.clue)}</section>`:''}
+            ${endingHTML(b)}
+            <p class="case-tip">仅作用于这一条。后续和人物跟随当前组合，推演不写入正文、世界书或千千结。</p>
+            ${up||down||b?.endings?.length?act('top',icon('rise',16)+'回到档位','link wide'):''}
+        </div>`;
+    }
+    function seekResult(which){
+        const el=$('#result-'+which);
+        if(!el)return;
+        const y=Math.max(0,pane.scrollTop+el.getBoundingClientRect().top-pane.getBoundingClientRect().top-6);
+        if(dialog.hidden&&fold)fold.result=which;
+        else pane.scrollTop=y;
+    }
+    function updateEvent(which){
+        render(false);
+        if(which)seekResult(which);
+    }
+    async function setLevel(which,n){
+        const a=selected()[state.item];
+        if(!Object.hasOwn(levels,which)||!levels[which][n])return;
+        if(!n||a.paths?.choices?.[which+n]){
+            chooseLayer(a,which,n);
+            updateEvent(n?which:null);
+            await storeRecord();
+            return;
+        }
+        return runEvent(which,n);
+    }
+    function runEvent(which,n=0){
+        const d=viewIssue(),idx=state.idx,a=selected()[state.item];
+        const ending=which==='ending',label=ending?'推演后续':levels[which][n];
+        return task(async t=>{
+            const api=makeClient(context(),cfg,t.signal);
+            const {book,names}=await dataFor(d,t);
+            const mem=await memoryFor(t,d,idx,names,a,which);
+            t.check();t.note(label+' · 只推演这一则…');
+            const result=await deriveEvent(api,book,d,idx,a,which,n,names,mem);
+            t.check();
+            if(ending){
+                const b=branchFor(a,true);
+                b.endings=[...(b.endings||[]),result].slice(-3);
+                b.endCursor=b.endings.length-1;
+            }else chooseLayer(a,which,n,result);
+            updateEvent(which);
+            await storeRecord();
+        });
     }
     function feed(){
         const rows=selected(),c=columns[state.idx];
@@ -685,9 +808,11 @@ function launch() {
         });
     }
     function people(){
-        const a=selected()[state.item],versions=a.versions||[],v=a.cursor||0,set=versions[v];
+        const a=selected()[state.item],b=branchFor(a),versions=b?.versions||[],v=b?.cursor||0,set=versions[v];
+        const active=scenario(a).label;
         bar('可能性',act('reroll',icon('refresh',18)+' 换一组','action'),'returnFeed');
-        const top='<div class="inset">'+esc(a.title)+(set?' · '+set.length+' 人':'')+'</div>';
+        const top='<div class="inset">'+esc(a.title)+(set?' · '+set.length+' 人':'')+
+            (active?'<br>推演 · '+esc(active):'')+'</div>';
         if(!set){
             pane.innerHTML=top+`<div class="blank">${icon('group',35)}<h3>谁经历了这件事</h3>
             <p>${'从世界书或当地社会选出 1 至 5 人，推演每个人在此事中的处境。'}</p>
@@ -717,8 +842,9 @@ function launch() {
             t.note('推演相关人物的经历…');
             const group=await peopleFor(api,book,rows,state.record.issue,a,mem,t.note);
             t.check();
-            a.versions=[...(a.versions||[]),group].slice(-5);
-            a.cursor=a.versions.length-1;
+            const b=branchFor(a,true);
+            b.versions=[...(b.versions||[]),group].slice(-5);
+            b.cursor=b.versions.length-1;
             render(false);await storeRecord();
         });
     }
@@ -800,8 +926,10 @@ function launch() {
                 if(owner.record.issue){
                     delete owner.record.issue.digest;delete owner.record.issue.excerpts;
                     for(const ed of [owner.record.issue,owner.record.other]){
-                        for(const a of Object.values(ed?.sections||{}).flat())
-                            for(const person of (a.versions||[]).flat())delete person.quote;
+                        for(const a of Object.values(ed?.sections||{}).flat()){
+                            for(const b of [a,...Object.values(a.paths?.branches||{})])
+                                for(const person of (b.versions||[]).flat())delete person.quote;
+                        }
                     }
                 }
                 const [,deleted]=await Promise.all([storeRecord(),putIssue(owner.shelfKey,null)]);
@@ -825,13 +953,36 @@ function launch() {
             case 'tab':return switchTab(i);
             case 'refresh':return refresh();
             case 'flip':return flip(i);
+            case 'event':
+                state.item=i;go('event',false);
+                if(button.dataset.jump)seekResult(button.dataset.jump);
+                break;
+            case 'level':return setLevel(button.dataset.layer,i);
+            case 'resetEvent':{
+                const row=selected()[state.item];
+                chooseLayer(row,'rise',0);chooseLayer(row,'tide',0);
+                updateEvent();await storeRecord();break;
+            }
+            case 'ending':
+                if(branchFor(selected()[state.item])?.endings?.length){seekResult('ending');break;}
+                return runEvent('ending');
+            case 'newEnd':return runEvent('ending');
+            case 'pastEnd':{
+                const b=branchFor(selected()[state.item]);
+                const pos=(b.endCursor||0)+i;
+                if(!b.endings?.[pos])break;
+                b.endCursor=pos;updateEvent('ending');await storeRecord();break;
+            }
             case 'people':
-                state.item=i;go('people',false);
-                if(!selected()[i].versions)return reroll();break;
-            case 'returnFeed':go('feed');break;
+                state.item=i;
+                if(state.page==='event')push('people');else go('people',false);
+                if(!branchFor(selected()[i])?.versions?.length)return reroll();break;
+            case 'returnFeed':
+                if(state.page==='people'&&state.stack.at(-1)==='event')back();else go('feed');
+                break;
             case 'reroll':return reroll();
             case 'older':case 'newer':{
-                const row=selected()[state.item];
+                const row=branchFor(selected()[state.item]);
                 row.cursor+=a==='older'?-1:1;render(false);await storeRecord();break;
             }
         }
@@ -987,7 +1138,7 @@ function launch() {
         float.hidden=true;
         float.classList.remove('unread');
         const keep=fold&&state&&fold.s===state;
-        const oldScroll=keep?fold.y:pane.scrollTop,oldNav=keep?fold.nav:nav.scrollTop;
+        const oldScroll=keep?fold.y:pane.scrollTop,oldNav=keep?fold.nav:nav.scrollTop,jump=keep&&fold.result;
         fold=null;
         if(dialog.hidden){
             dialog.hidden=false;
@@ -998,6 +1149,7 @@ function launch() {
         fitPanel();settleLayout();
         dialog.focus({preventScroll:true});
         pane.scrollTop=oldScroll;nav.scrollTop=oldNav;
+        if(jump&&state?.page==='event')seekResult(jump);
         const needSettings=showSettings===true;
         const ready=()=>{
             if(!state||job)return;

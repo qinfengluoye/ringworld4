@@ -13,6 +13,9 @@ const paths={
     case:'M3 7h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1ZM8 7V4q0-1 1-1h6q1 0 1 1v3M2 11q10 5 20 0m-10 1v3',
     tea:'M3 9h15v4q0 7-7 7h-1q-7 0-7-7zM18 10q5-1 4 3-1 3-5 3M7 2q-2 2 0 4m5-4q-2 2 0 4M2 22h18',
     special:'M10 3c1 6 3 8 9 9-6 1-8 3-9 9-1-6-3-8-9-9 6-1 8-3 9-9Zm9-2v6m-3-3h6m-3 13v5m-2.5-2.5h5',
+    ink:'M4 3h15a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 1-2ZM3 14l9-3V3m0 8 9-3m-9 3 3 10M6.5 7.5h2m7.5 7 1.5 1.5',
+    rise:'M3 17l6-6 4 4 8-9m-6 0h6v6',
+    tide:'M2 8q3-4 7 0t7 0q3-3.5 6-.6M2 13q3-4 7 0t7 0q3-3.5 6-.6M2 18q3-4 7 0t7 0q3-3.5 6-.6',
     close:'M5 5l14 14M19 5 5 19',refresh:'M19.5 9A8 8 0 1 0 20 15M20 4v5h-5',
     left:'M15 4l-8 8 8 8',right:'M9 4l8 8-8 8',down:'M5 9l7 7 7-7',check:'M4 13l5 5L20 6',
     time:'M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0m-10-6v6l4 2',
@@ -23,7 +26,7 @@ const paths={
     leaf:'M20 3C17 6 7 2 4 10c-3 8 7 13 13 7 4-4 3-10 3-14ZM2 22l13-12M8 16h5',
     quote:'M9 5Q2 7 2 15v4h7v-7H6q0-3 3-4zm12 0q-7 2-7 10v4h7v-7h-3q0-3 3-4z',
 };
-export const rail=['paper','globe','group','mountain','coin','book','fun','eye','talk','shop','case','tea','special'];
+export const rail=['paper','globe','group','mountain','coin','book','fun','eye','talk','shop','case','tea','special','ink'];
 export function icon(name,size=20) {
     return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true" fill="${name==='quote'?'currentColor':'none'}" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]||paths.leaf}"/></svg>`;
 }
