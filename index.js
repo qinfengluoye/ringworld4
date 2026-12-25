@@ -1,6 +1,7 @@
-import {context,chatKey,readSources,linkSources,material,recent,candidates,fingerprint,getIssue,putIssue,uid} from './sources.js?v=1.4.1';
-import {makeClient,defaults,profiles,remember,hasKey,endpoint,validateConfig,readModels} from './client.js?v=1.4.1';
-import {columns,themes,prepareBooks,bookInfo,planIssue,rawBooks,makeColumn,peopleFor} from './press.js?v=1.4.1';
+import {context,chatKey,readSources,linkSources,material,recent,candidates,fingerprint,getIssue,putIssue,uid} from './sources.js?v=1.5.0';
+import {makeClient,defaults,profiles,remember,hasKey,endpoint,validateConfig,readModels} from './client.js?v=1.5.0';
+import {columns,themes,prepareBooks,bookInfo,planIssue,rawBooks,makeColumn,peopleFor,presets,lens} from './press.js?v=1.5.0';
+import {openKnots,topicKnots} from './knots.js?v=1.5.0';
 import {icon,landscape,rail} from './art.js';
 
 const NS='huanshijie_press';
@@ -27,9 +28,9 @@ function launch() {
     const root=host.attachShadow({mode:'open'});
     const $=s=>root.querySelector(s);
     const cssURL=new URL('./style.css',import.meta.url);
-    cssURL.searchParams.set('v','1.4.1');
+    cssURL.searchParams.set('v','1.5.0');
     const style=`<link rel="stylesheet" href="${esc(cssURL.href)}">`;
-    root.innerHTML=style+`<button type="button" class="float" aria-label="展开环世界，按住可拖动" title="打开环世界 · 按住拖动">${icon('paper',24)}</button>
+    root.innerHTML=style+`<button type="button" class="float" aria-label="展开环世界，按住可拖动" title="打开环世界 · 按住拖动"><span class="float-face">${icon('paper',20)}</span></button>
     <section class="panel" role="dialog" aria-label="环世界社会讯息" tabindex="-1" hidden><aside><nav aria-label="栏目">${columns.map((c,i)=>
         act('tab',icon(rail[i],23)+'<span>'+c.name+'</span>','tab',`data-i="${i}"`)).join('')}</nav>
         ${act('settings',icon('gear',21)+'<span>API</span>','gear','title="API 与阅读设置" aria-label="API 设置"')}</aside>
@@ -155,7 +156,7 @@ function launch() {
     }
     let modelList=null;
     function settings(){
-        bar('API 设置','<span class="release">v1.4.1</span>','back');
+        bar('API 设置','<span class="release">v1.5.0</span>','back');
         const c=context(), modes={direct:'自定义 API · 浏览器直连'};
         if(c.providerRequests?.send&&c.providerRequests?.createKeyButton&&c.providerRequests?.hasKey)modes.managed='自定义 API · 酒馆托管';
         if(typeof c.generateRaw==='function')modes.current='跟随酒馆当前连接';
@@ -349,6 +350,7 @@ function launch() {
         <div id="bookStatus" class="observation" hidden></div>
         ${state.sources?sourcesList(state.sources):hint('正在读取角色和世界书…')}
         <div id="summary" class="note"></div>
+        ${memoryUI()}
         ${state.shelf.src?hint('改过角色卡或世界书后，再点「更新世界书」。'):''}
         ${hint('资料和进度保存在本机。拟刊时向所选 API 发送选中的资料或摘要，以及最近楼层。最多收录一则公开事件。')}
         </div>`;
@@ -450,38 +452,131 @@ function launch() {
     function clockLines(clocks){
         return clocks?.length?clocks.map(x=>'#'+x.floor+' 楼　'+esc(x.quote)).join('<br>'):'未核实到确切楼层，请手动填入时间。';
     }
+    // Settings for memory access belong to this chat only. No extracted
+    // memory text, actor directory or references are stored with the issue.
+    function memoryUI(){
+        const enabled=!!state.record.knotsOn;
+        const summary=state.knots?state.knots.report+(state.memoryNote||''):'将在生成时读取，也可先检查。本机只读，不写回。';
+        return `<div class="knots">
+            <label class="check"><input type="checkbox" id="knotsOn"${tick(enabled)}><span>千千结辅助 · 报道与人物</span></label>
+            <p class="note">仅限当前聊天。开启后，相关记忆片段（可能含私密设定）会随生成请求发给所选 API。</p>
+            <div id="knotsBox"${enabled?'':' hidden'}>
+            <p class="note" id="knotsReport" aria-live="polite">${esc(summary)}</p>
+            ${act('reloadKnots',icon('refresh',16)+'更新记忆','link')}
+            <details><summary>每次附带的记忆字数</summary>
+            ${dropdown('knotsLimit','从全部可读记忆中按题选取',options({3000:'约 3 千字',6000:'约 6 千字',12000:'约 1.2 万字',24000:'约 2.4 万字',40000:'约 4 万字'},String(state.record.knotsLimit||6000)))}
+            ${hint('字数另计。若接口提示上下文超长，请调小。时间仍取自聊天楼层，私人记忆不作公开新闻。')}</details>
+            </div></div>`;
+    }
+    async function sessionFor(t,d,force=false){
+        const owner=state,c=context(),hostId=c.chatId??c.getCurrentChatId?.(),end=c.chat.length-1;
+        const cutoff=d?.last??end,depth=d?.depth??cfg.depth;
+        const mark=await fingerprint(recent({chat:c.chat.slice(0,cutoff+1)},depth));
+        t.check();
+        if(cutoff>end||d?.chatMark&&d.chatMark!==mark)throw new Error('本期对应的楼层有改动。为避免串用记忆，请按最新楼层重新定刊或关闭辅助。');
+        const check=()=>{
+            t.check();
+            if(context().chat.length-1!==end)throw new Error('聊天新增或移除了楼层。已停止本次取材，请重新生成。');
+        };
+        t.note('核对千千结 · 当前聊天的记忆…');
+        const session=await openKnots({hostId,cutoff,mark,past:cutoff<end,signal:t.signal,check,cached:owner.knots,force});
+        session.check();
+        if(owner.knots!==session.data)owner.memoryNote='';
+        owner.knots=session.data;
+        if($('#knotsReport'))$('#knotsReport').textContent=owner.knots.report;
+        return session;
+    }
+    async function memoryFor(t,d,idx,names,news){
+        if(!state.record.knotsOn)return;
+        const session=await sessionFor(t,d);
+        const col=columns[idx],angle=lens(d,idx);
+        const focus=news?[news.title,news.tag,news.text,news.where,news.by,news.back].join(' '):[d.place,d.medium,d.view,col.name,...col.tags].join(' ');
+        const mem=await topicKnots(session,{focus,topic:[d.time,d.place,d.medium,d.view,col.name,...col.tags,...angle.terms].join(' '),
+            limit:state.record.knotsLimit||6000,avoid:news?[]:names});
+        mem.check();
+        state.memoryNote='。上次选入 '+mem.text.length+' 字，用于'+(news?'人物推演':'「'+col.name+'」采写')+(mem.partial&&!state.knots.partial?'（部分可读）':'');
+        return mem;
+    }
+    function checkKnots(){
+        const d=state.page==='edition'?viewIssue():state.page==='proof'?{...state.draft,last:state.review.last}:null;
+        return task(async t=>{
+            const session=await sessionFor(t,d,true);
+            return (session.data.partial?'读到部分资料。':'记忆已更新。')+'已刊内容保持原样。';
+        });
+    }
+    function rememberForm(){
+        if(state?.page!=='proof'||!$('#dmedium'))return;
+        const f=state.review.form={};
+        for(const id of ['dplace','dmedium','dview','dtime','dtheme','firstCol'])f[id]=$('#'+id).value;
+        if($('#publish'))f.publish=$('#publish').checked;
+        const angle=lens({medium:val('dmedium'),view:val('dview'),place:val('dplace')});
+        $('#lensNote').textContent=angle.brief;
+        for(const b of root.querySelectorAll('[data-do=channel]'))b.setAttribute('aria-pressed',String(presets[Number(b.dataset.i)]===val('dmedium')));
+    }
     function proof(){
-        const d=state.draft;
-        bar('核对刊期','','back');
+        const d=state.draft,r=state.review;
+        bar(r.reframe?'同一期换视角':'核对刊期','','back');
         pane.innerHTML=`<div class="section">
-        ${state.review.manualReason?'<div class="observation alert">'+esc(state.review.manualReason)+'</div>':''}
+        ${r.manualReason?'<div class="observation alert">'+esc(r.manualReason)+'</div>':''}
         ${state.temporary?'<div class="observation alert">本机存储不可用，整理进度仅在本页有效。</div>':''}
-        ${field('dtime','本期剧情时间',d.time,'placeholder="从楼层提取，亦可手动填入" maxlength="125"')}
-        <div class="observation">${clockLines(d.clocks)}</div>
-        ${state.review.hints.length?'<details><summary>核对其他楼层时间线索</summary>'+state.review.hints.map(v=>hint('#'+v.floor+'　'+v.quote)).join('')+'</details>':''}
-        ${field('dplace','当前地区',d.place,'placeholder="城镇、星区或地域" maxlength="45"')}
-        ${field('dmedium','消息载体与阅读视角',d.medium,'maxlength="110" placeholder="例如 本地百姓读到的坊间旬报"')}
+        ${field('dtime','本期剧情时间',d.time,r.reframe?'readonly':'placeholder="从楼层提取，亦可手动填入" maxlength="125"')}
+        <div class="observation">${r.reframe?'沿用本期时间和世界书，无需再拟刊。':clockLines(d.clocks)}</div>
+        ${r.hints.length?'<details><summary>核对其他楼层时间线索</summary>'+r.hints.map(v=>hint('#'+v.floor+'　'+v.quote)).join('')+'</details>':''}
+        ${field('dplace','报道地点',d.place,'placeholder="读者所在的城镇、国家或星区" maxlength="80"')}
+        ${field('dmedium','发布渠道',d.medium,'maxlength="160" placeholder="例如 行会简报、王都戏班小报"')}
+        <div class="channel-list" aria-label="常用渠道">${['综合','娱乐','网文','财经'].map((label,i)=>act('channel',label,'preset','data-i="'+i+'"')).join('')}</div>
+        <label class="field">阅读视角与立场 <small>可选</small><textarea rows="2" id="dview" maxlength="320" placeholder="例如 人在国外，给当地追星的留学生看">${esc(d.view||'')}</textarea></label>
+        <div class="observation lens-note" id="lensNote"></div>
         ${dropdown('dtheme','报头小景',options(themes,d.theme))}
         ${dropdown('firstCol','先读哪一栏',options(Object.fromEntries(columns.map((c,i)=>[i,c.name])),String(state.idx)))}
-        <hr class="line">
-        ${d.spot?`<label class="check"><input type="checkbox" id="publish" checked>收录 1 则公开事件 · ${columns[d.spot.index].name} · #${d.spot.floor} 楼</label><div class="observation"><b>${esc(d.spot.news.title)}</b><br>${esc(d.spot.news.text)}<br><br>${esc(d.spot.news.kind)} · ${esc(d.spot.news.by)}<br>${esc(d.spot.news.back)}</div>`:
+        ${memoryUI()}
+        ${d.spot?`<label class="check"><input type="checkbox" id="publish" checked>允许收录 1 则公开事件 · ${columns[d.spot.index].name} · #${d.spot.floor} 楼</label><div class="observation"><b>${esc(d.spot.news.title)}</b><br>${esc(d.spot.news.text)}<br><br>${esc(d.spot.news.kind)} · ${esc(d.spot.news.by)}<br>${esc(d.spot.news.back)}</div>${hint('若事件不合本期渠道与立场，会改用独立消息。')}`:
         hint('没有核实到适合刊登的公开事件。本期不引用聊天事件。')}
-        ${hint('每栏 15 条。切换到未读栏目时才调用 API，翻面免费。'+(state.record.issue?'新稿成功后才替换上期全部栏目。':''))}
-        ${act('issueStart',state.record.issue?'替换上期，开始阅读':'确定刊期，开始阅读','primary wide')}</div>`;
+        ${hint('每栏 15 条，首次打开才采写，翻面免费。'+(r.reframe?'保留当前版，出刊后可在两版之间切换。'+(state.record.other?'更早的对照版将被替换。':''):state.record.issue?'新稿成功后才替换上期及其对照版。':''))}
+        ${act('issueStart',r.reframe?'按新视角出刊':state.record.issue?'替换上期，开始阅读':'确定刊期，开始阅读','primary wide')}</div>`;
+        for(const [key,value] of Object.entries(r.form||{})){
+            const el=$('#'+key);
+            if(el)el[key==='publish'?'checked':'value']=value;
+        }
+        rememberForm();
     }
     function edition(){
         bar('本期信息','','back');
-        const d=viewIssue();
+        const d=viewIssue(),other=state.record.other;
+        const printed=d.spot&&d.sections[d.spot.index]?.find(a=>a.publicEvent);
         pane.innerHTML=`<div class="section"><h3>${esc(state.record.title)}</h3>
-        <div class="observation">${esc(d.time)}<br>${esc(d.place)} · ${esc(d.medium)}</div>
+        <div class="observation">${esc(d.time)}<br>${esc(d.place)} · ${esc(d.medium)}${d.view?'<br>'+esc(d.view):''}</div>
+        ${act('reframe','同一期换个视角','secondary wide')}
+        ${other?act('compare','切换对照版 · '+esc(other.medium),'link wide')+hint([other.place,other.view].filter(Boolean).join(' · ')):''}
+        ${memoryUI()}
         <p>${d.manualTime?'本期时间经手动填写或修改。':clockLines(d.clocks)}</p>
-        ${hint(d.spot?'公开事件仅收录于「'+columns[d.spot.index].name+'」 · '+d.spot.news.title:'本期没有刊登聊天事件。')}
+        ${hint(printed?'公开事件收录于「'+columns[d.spot.index].name+'」 · '+printed.title:d.spot&&!d.sections[d.spot.index]?'待「'+columns[d.spot.index].name+'」采写时核对公开事件。':'本期没有刊登聊天事件。')}
         ${hint('已读 '+Object.keys(d.sections).length+' / 13 栏。刷新单栏沿用本期时间。若剧情已前进，可按最新楼层重新定刊。')}
         ${act('new','跟随最新楼层出新一期','primary wide')}
         ${act('updateDesk',icon('refresh',16)+'更新世界书','secondary wide')}
         ${hint('更新后可核对新资料。确认新一期并成功出刊前，原刊保持不变。')}
         ${act('rename','修改刊名','secondary wide')}
         </div>`;
+    }
+    const editionCopy=d=>({place:d.place,medium:d.medium,view:d.view,theme:d.theme,sections:d.sections,spot:d.spot,editedLens:d.editedLens,idx:state.idx});
+    function reframe(){
+        return task(async t=>{
+            const d=viewIssue(),data=await dataFor(d,t);
+            t.check();
+            state.draft={...d,sections:{}};
+            state.review={...data,hints:[],last:d.last,reframe:true};
+            push('proof');
+        });
+    }
+    async function compare(){
+        const d=viewIssue(),next=state.record.other;
+        if(!next)return;
+        state.record.other=editionCopy(d);
+        const {idx,...changes}=next;
+        Object.assign(d,changes);
+        state.idx=state.record.idx=idx;state.flipped.clear();state.stack=[];state.positions={};state.page='feed';
+        state.review=null;state.draft=null;
+        render(false);revealTab();await storeRecord();
     }
     async function dataFor(d,{check,note,signal}){
         if(state.cache?.hash===d.hash)return state.cache;
@@ -498,27 +593,32 @@ function launch() {
         return s.cache;
     }
     function startEdition(){
-        const d=state.draft,time=val('dtime'),place=val('dplace'),medium=val('dmedium');
+        const d=state.draft,time=val('dtime'),place=val('dplace'),medium=val('dmedium'),view=val('dview');
         if(!time||!place||!medium)throw new Error('请补齐剧情时间、所在地区和消息载体。');
         const s=state.review;
-        if(context().chat.length-1!==s.last) throw new Error('聊天已经更新，请返回重新拟定刊期。');
+        if(!s.reframe&&context().chat.length-1!==s.last) throw new Error('聊天已经更新，请返回重新拟定刊期。');
         const idx=Number(val('firstCol'));
-        const issue={...d,time,manualTime:time!==d.time,place,medium,theme:val('dtheme'),title:state.record.title,
+        const issue={...d,time,manualTime:!!(d.manualTime||time!==d.time),place,medium,view,editedLens:!!(d.editedLens||medium!==d.medium||place!==d.place||view),theme:val('dtheme'),title:state.record.title,
             spot:$('#publish')?.checked?d.spot:null,sections:{},last:s.last};
         if(rawBooks(s.rows)!==s.book) issue.digest=s.book;
-        return task(async({signal,note,check})=>{
-            const latest=await fingerprint(recent(context(),d.depth));
+        return task(async t=>{
+            const {signal,note,check}=t;
+            const latest=s.reframe?d.chatMark:await fingerprint(recent(context(),d.depth));
             check();
             if(latest!==d.chatMark)throw new Error('楼层内容或选中的回复已更新，请返回重新拟定刊期。');
-            const rows=await makeColumn(makeClient(context(),cfg,signal),s.book,issue,idx,s.names,note);
+            const mem=await memoryFor(t,issue,idx,s.names);
+            check();
+            const rows=await makeColumn(makeClient(context(),cfg,signal),s.book,issue,idx,s.names,note,mem);
             check();issue.sections[idx]=rows;
-            state.cache=s;state.record={issue,title:issue.title,manual:issue.manual,chosen:issue.chosen,omitted:issue.omitted,idx};
+            const other=s.reframe?editionCopy(viewIssue()):null;
+            state.cache={book:s.book,rows:s.rows,names:s.names,hash:s.hash};
+            state.record={issue,title:issue.title,manual:issue.manual,chosen:issue.chosen,omitted:issue.omitted,idx,other,knotsOn:!!state.record.knotsOn,knotsLimit:state.record.knotsLimit};
             state.idx=idx;state.flipped.clear();state.stack=[];state.positions={};state.page='feed';
             state.review=null;state.draft=null;
             const owner=state;
             render(false);revealTab();await storeRecord();
             check();
-            if(owner.shelf.pinned){delete owner.shelf.pinned;await saveShelf(owner);}
+            if(!s.reframe&&owner.shelf.pinned){delete owner.shelf.pinned;await saveShelf(owner);}
         });
     }
     const tones=['','sand','blue','lilac'];
@@ -528,7 +628,10 @@ function launch() {
             ${act('flip',icon('flip',20)+(dark?'明面':'暗面'),'flip',`data-i="${i}" aria-pressed="${dark}"`)}</div>
             <h3>${esc(a.title)}</h3>
             ${dark?'<div class="by">'+icon('quote',16)+'<span>'+esc(a.by)+'</span></div>':''}
+            ${!dark&&a.intro?'<p class="lede">'+esc(a.intro)+'</p>':''}
             <p class="copy">${esc(dark?a.back:a.text)}</p>
+            ${!dark&&a.seed?'<div class="seed"><b>取材</b>'+esc(a.seed)+'</div>':''}
+            ${dark&&a.aside?'<div class="seed"><b>追问</b>'+esc(a.aside)+'</div>':''}
             <div class="bottom"><span class="pill ${dark?'sand':tones[i%4]}">${esc(kind)}</span>
             ${act('people',icon('group',19)+'可能性'+icon('right',14),'person-link',`data-i="${i}"`)}</div>`;
     }
@@ -538,7 +641,7 @@ function launch() {
         bar(c.name,control,'',rows?.length?rows.length+' 条':'');
         if(!rows){
             pane.innerHTML=`<div class="blank">${icon(rail[state.idx],34)}<h3>${c.name}</h3>
-            <p>${esc(c.voice)}</p>
+            <p>${esc(lens(viewIssue(),state.idx).guided?lens(viewIssue(),state.idx).brief:c.voice)}</p>
             ${act('refresh','生成本栏 15 条','primary wide')}</div>`;
             return;
         }
@@ -572,7 +675,9 @@ function launch() {
         return task(async t=>{
             const api=makeClient(context(),cfg,t.signal);
             const {book,names}=await dataFor(d,t);
-            const news=await makeColumn(api,book,d,idx,names,t.note);
+            const mem=await memoryFor(t,d,idx,names);
+            t.check();
+            const news=await makeColumn(api,book,d,idx,names,t.note,mem);
             t.check();d.sections[idx]=news;
             for(let i=0;i<15;i++)state.flipped.delete(idOf(idx,i));
             state.positions[pageKey()]=0;
@@ -592,11 +697,12 @@ function launch() {
         pane.innerHTML=top+set.map((p,i)=>`<article class="person">
             <div class="phead"><div class="seal ${p.source?'':'warm'}">${icon(p.source?'book':['leaf','tea','special','pen','eye'][i],23)}</div>
             <div><div class="person-name">${esc(p.name)}
-            <span class="pill ${p.source?'':'sand'}">${p.source?'世界书':'新人物'}</span></div>
+            <span class="pill ${p.source?'':'sand'}">${p.onlyK?'千千结':p.knotted?'已对照':p.source?'世界书':'新人物'}</span>${p.gender?'<span class="pill blue">'+esc(p.gender)+'</span>':''}</div>
             <div class="note">${esc(p.profile)}</div></div></div>
             <div class="role">${esc(p.role)}</div>
             ${p.story.map(x=>'<p class="copy">'+esc(x)+'</p>').join('')}
-            ${p.source?'<div class="note">设定出处 · '+esc(p.source)+'</div>':''}</article>`).join('')+
+            ${p.source?'<div class="note">设定出处 · '+esc(p.source)+'</div>':''}
+            ${p.quote?'<details class="note"><summary>核对原文 · '+esc(p.ref)+'</summary><p class="source-quote">'+esc(p.quote)+'</p></details>':''}</article>`).join('')+
             `<div class="footnote">仅为推演 · 未写入正文</div>`+
             (versions.length>1?`<div class="page-history">${act('older',icon('left',17),'link','aria-label="上一组"'+(v===0?' disabled':''))}
             第 ${v+1} / ${versions.length} 组${act('newer',icon('right',17),'link','aria-label="下一组"'+(v===versions.length-1?' disabled':''))}</div>`:'');
@@ -606,8 +712,10 @@ function launch() {
         return task(async t=>{
             const api=makeClient(context(),cfg,t.signal);
             const {book,rows}=await dataFor(state.record.issue,t);
+            const mem=await memoryFor(t,state.record.issue,state.idx,[],a);
+            t.check();
             t.note('推演相关人物的经历…');
-            const group=await peopleFor(api,book,rows,state.record.issue,a);
+            const group=await peopleFor(api,book,rows,state.record.issue,a,mem,t.note);
             t.check();
             a.versions=[...(a.versions||[]),group].slice(-5);
             a.cursor=a.versions.length-1;
@@ -621,9 +729,13 @@ function launch() {
         if(top+b.offsetHeight>nav.scrollTop+nav.clientHeight)nav.scrollTop=top+b.offsetHeight-nav.clientHeight;
     }
     function switchTab(idx){
+        if(state.page==='proof'){
+            if(!viewIssue()){state.idx=idx;header();}
+            $('#firstCol').value=String(idx);rememberForm();
+            message('将先读「'+columns[idx].name+'」。');return;
+        }
         if(!viewIssue()) {
             state.idx=idx;
-            if(state.page==='proof')$('#firstCol').value=String(idx);
             header();
             message('已选「'+columns[idx].name+'」，请先定刊。');return;
         }
@@ -677,7 +789,7 @@ function launch() {
             }
             case 'clear':
                 if(button.dataset.confirm!=='yes'){button.dataset.confirm='yes';button.textContent='再次点击，删除本聊天的刊物';return;}
-                state.record={title:state.record.title};state.positions={};state.flipped.clear();state.cache=null;
+                state.knots=null;state.memoryNote='';state.record={title:state.record.title};state.positions={};state.flipped.clear();state.cache=null;
                 if(state.shelf.pinned){delete state.shelf.pinned;await saveShelf(state);}
                 await storeRecord();return goDesk();
             case 'clearBooks':{
@@ -685,7 +797,13 @@ function launch() {
                 const owner=state;
                 owner.shelf={};owner.sources=null;owner.cache=null;owner.review=null;owner.draft=null;
                 owner.temporary=false;owner.scan++;
-                if(owner.record.issue){delete owner.record.issue.digest;delete owner.record.issue.excerpts;}
+                if(owner.record.issue){
+                    delete owner.record.issue.digest;delete owner.record.issue.excerpts;
+                    for(const ed of [owner.record.issue,owner.record.other]){
+                        for(const a of Object.values(ed?.sections||{}).flat())
+                            for(const person of (a.versions||[]).flat())delete person.quote;
+                    }
+                }
                 const [,deleted]=await Promise.all([storeRecord(),putIssue(owner.shelfKey,null)]);
                 if(owner!==state)return;
                 await goDesk();
@@ -699,6 +817,10 @@ function launch() {
                 return updateBooks(book);
             }
             case 'plan':return plan();
+            case 'channel':$('#dmedium').value=presets[i];rememberForm();break;
+            case 'reloadKnots':return checkKnots();
+            case 'reframe':return reframe();
+            case 'compare':return compare();
             case 'issueStart':return startEdition();
             case 'tab':return switchTab(i);
             case 'refresh':return refresh();
@@ -904,6 +1026,14 @@ function launch() {
     });
     dialog.addEventListener('change',e=>{
         const t=e.target;
+        if(t.id==='knotsOn'){
+            state.record.knotsOn=t.checked;
+            $('#knotsBox').hidden=!t.checked;
+            if(!t.checked){state.knots=null;state.memoryNote='';$('#knotsReport').textContent='将在生成时读取，也可先检查。';}
+            void storeRecord();
+        }
+        if(t.id==='knotsLimit'){state.record.knotsLimit=Number(t.value);void storeRecord();}
+        if(state?.page==='proof')rememberForm();
         if(t.id==='mode'){modelList=null;changeMode();message();}
         if(t.id==='modelSelect'&&t.value){
             $('#model').value=t.value;
@@ -922,6 +1052,7 @@ function launch() {
         }
     });
     dialog.addEventListener('input',e=>{
+        if(state?.page==='proof')rememberForm();
         if(e.target.id==='url'||e.target.id==='key'){
             modelList=null;message();
             if(e.target.id==='url'){
