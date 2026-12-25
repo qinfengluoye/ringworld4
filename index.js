@@ -1,10 +1,17 @@
-import {context,chatKey,readSources,linkSources,material,recent,candidates,fingerprint,getIssue,putIssue,uid} from './sources.js?v=1.6.0';
-import {makeClient,defaults,profiles,remember,hasKey,endpoint,validateConfig,readModels} from './client.js?v=1.6.0';
-import {columns,themes,prepareBooks,bookInfo,planIssue,rawBooks,makeColumn,peopleFor,presets,lens,scenario,branchFor,levels,chooseLayer,deriveEvent,articleFocus} from './press.js?v=1.6.0';
-import {openKnots,topicKnots} from './knots.js?v=1.6.0';
-import {icon,landscape,rail} from './art.js?v=1.6.0';
+import {context,chatKey,readSources,linkSources,material,recent,candidates,fingerprint,getIssue,putIssue,uid} from './sources.js?v=1.8.0';
+import {makeClient,defaults,profiles,remember,hasKey,endpoint,validateConfig,readModels} from './client.js?v=1.8.0';
+import {columns,themes,prepareBooks,bookInfo,planIssue,rawBooks,makeColumn,peopleFor,presets,voices,voiceOf,lens,scenario,branchFor,levels,directionsByLayer,chooseLayer,deriveEvent,articleFocus} from './press.js?v=1.8.0';
+import {openKnots,topicKnots} from './knots.js?v=1.8.0';
+import {icon,landscape,rail} from './art.js?v=1.8.0';
 
 const NS='huanshijie_press';
+// UI-only keys, independent of the model's per-issue theme. Order mirrors the art sheets.
+const skins=Object.freeze({
+    original:'初始皮肤',future:'近未来智脑',night:'夜色',detective:'欧洲侦探',letter:'信纸',
+    buzz:'八卦娱乐',xianxia:'仙侠',crystal:'玄幻世界',magazine:'时尚杂志',
+    novel:'小说网站',wuxia:'水墨武侠',academy:'魔法学院',noble:'古典贵族',
+    lily:'油画色彩',sea:'海天自然',pink:'少女淡粉',mono:'灰白冷淡'
+});
 const esc=x=>String(x??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const sel=(a,b)=>a===b?' selected':'';
 const tick=on=>on?' checked':'';
@@ -28,13 +35,16 @@ function launch() {
     const root=host.attachShadow({mode:'open'});
     const $=s=>root.querySelector(s);
     const cssURL=new URL('./style.css',import.meta.url);
-    cssURL.searchParams.set('v','1.6.0');
-    const style=`<link rel="stylesheet" href="${esc(cssURL.href)}">`;
+    cssURL.searchParams.set('v','1.8.0');
+    const skinURL=new URL('./skins.css?v=1.8.0',import.meta.url);
+    const style=`<link rel="stylesheet" href="${esc(cssURL.href)}"><link rel="stylesheet" href="${esc(skinURL.href)}">`;
     root.innerHTML=style+`<button type="button" class="float" aria-label="展开环世界，按住可拖动" title="打开环世界 · 按住拖动"><span class="float-face">${icon('paper',20)}</span></button>
     <section class="panel" role="dialog" aria-label="环世界社会讯息" tabindex="-1" hidden><aside><nav aria-label="栏目">${columns.map((c,i)=>
         act('tab',icon(rail[i],23)+'<span>'+c.name+'</span>','tab',`data-i="${i}"`)).join('')}</nav>
+        ${act('skins',icon('leaf',20)+'<span>皮肤</span>','skin-toggle','aria-controls="skins" aria-expanded="false" hidden')}
         ${act('settings',icon('gear',21)+'<span>API</span>','gear','title="API 与阅读设置" aria-label="API 设置"')}</aside>
-        <main><header></header><div class="bar"></div><div class="status" role="status" aria-live="polite"></div><div class="scroll"></div><footer hidden></footer></main></section>`;
+        <main><header></header><div class="bar"></div><div class="status" role="status" aria-live="polite"></div><div class="scroll"></div><footer hidden></footer></main>
+        <section id="skins" aria-label="选择皮肤" hidden></section></section>`;
     document.body.append(host);
     const dialog=$('.panel'),float=$('.float'),pane=$('.scroll'),nav=$('nav'),status=$('.status');
     // A manual popover gets its own top layer, without a page mask or focus trap.
@@ -54,6 +64,89 @@ function launch() {
         const s=state;
         if(!await putIssue(dataKey(current),s.record)&&s===state) message('浏览器未能持久保存本期，当前页面仍可阅读。',true);
     }
+    // This overlay never replaces the underlying form, article, or current reading position.
+    const chooser=$('#skins'),chooseButton=$('.skin-toggle');
+    const validSkin=key=>typeof key==='string'&&Object.prototype.hasOwnProperty.call(skins,key);
+    const activeSkin=()=>validSkin(cfg.skin)?cfg.skin:'original';
+    const artwork=new Set();
+    function loadArt(...names){
+        // A missing optional image must not hide the live title, controls or the original scene.
+        for(const name of names) {
+            if(artwork.has(name))continue;
+            artwork.add(name);
+            const img=new window.Image();
+            img.onload=()=>dialog.classList.add('has-'+name);
+            img.onerror=()=>artwork.delete(name);
+            img.src=new URL('./'+name+'.webp?v=1.8.0',import.meta.url).href;
+        }
+    }
+    function paint(){
+        const key=activeSkin();
+        if(key==='original'){
+            delete dialog.dataset.skin;
+            delete float.dataset.skin;
+        }else{
+            dialog.dataset.skin=float.dataset.skin=key;
+            if(!dialog.hidden)loadArt('buttons','turn','marks','rules');
+        }
+        chooseButton.title='更换皮肤 · '+skins[key];
+    }
+    const skinLink=root.querySelectorAll('link[rel=stylesheet]')[1];
+    const enablePicker=()=>{chooseButton.hidden=false;if(!dialog.hidden&&state)revealTab();};
+    skinLink.addEventListener('load',enablePicker,{once:true});
+    if(skinLink.sheet)enablePicker();
+    paint();
+    function hideChooser(focus=false){
+        if(chooser.hidden)return;
+        chooser.hidden=true;
+        chooser.replaceChildren();
+        $('main').inert=false;
+        nav.inert=false;
+        chooseButton.setAttribute('aria-expanded','false');
+        if(focus)chooseButton.focus({preventScroll:true});
+    }
+    function showChooser(){
+        if(!chooser.hidden){hideChooser(true);return;}
+        if(!getComputedStyle(chooseButton).getPropertyValue('--paper-ready')){
+            message('皮肤样式尚未载入，请稍后再试或检查 skins.css。',true);
+            return;
+        }
+
+        const key=activeSkin(),scene=(state.page==='proof'?state.draft:viewIssue())?.theme||'river';
+        // The same scene remains mounted in the masthead behind this sheet.
+        const miniature=landscape(scene).replaceAll('hwshade','picker-shade').replaceAll('hwsun','picker-sun');
+        const option=(k,label,thumb)=>act('wear',thumb+'<span>'+label+'</span>'+icon('check',16),
+            'swatch','data-look="'+k+'" aria-pressed="'+(key===k)+'"');
+        const cards=Object.entries(skins).slice(1).map(([k,label])=>
+            option(k,label,'<span class="swatch-art" data-skin="'+k+'" aria-hidden="true"></span>')).join('');
+        chooser.innerHTML='<div class="picker-title">'+act('unpick',icon('left',20),'backbtn','aria-label="返回原页面"')+
+            '<h2>选择皮肤</h2>'+act('min',icon('close',22),'picker-min','aria-label="缩成半透明浮标"')+'</div>'+
+            '<div class="picker-list">'+option('original','初始皮肤',miniature)+cards+'</div>'+
+            '<div class="picker-note">点选即保存，所有聊天共用。初始皮肤沿用每期的报头小景。</div>';
+        chooser.hidden=false;
+        $('main').inert=true;
+        nav.inert=true;
+        chooseButton.setAttribute('aria-expanded','true');
+        const selected=chooser.querySelector('[aria-pressed=true]'),list=chooser.querySelector('.picker-list');
+        selected.focus({preventScroll:true});
+        list.scrollTop=selected.offsetTop-(list.clientHeight-selected.offsetHeight)/2;
+    }
+    function wear(key){
+        if(!validSkin(key))return;
+        if(key!==activeSkin()){
+            // Preserve the top visible article even if type metrics change between skins.
+            const y=pane.scrollTop;
+            const anchor=y&&state.page==='feed'?[...pane.querySelectorAll('.news')].find(
+                el=>el.getBoundingClientRect().bottom>pane.getBoundingClientRect().top):null;
+            const relativeTop=()=>anchor.getBoundingClientRect().top-pane.getBoundingClientRect().top;
+            const top=anchor?relativeTop():0;
+            cfg.skin=key;
+            paint();
+            pane.scrollTop=anchor?pane.scrollTop+relativeTop()-top:y;
+            sync();
+        }
+        hideChooser(true);
+    }
     function message(s='',error=false,busy=false){
         clearTimeout(noticeTimer);
         status.className='status'+(error?' error':'')+(busy?' busy':'');
@@ -65,7 +158,7 @@ function launch() {
     function busy(on){
         dialog.setAttribute('aria-busy',String(on));
         float.classList.toggle('running',on);
-        for(const b of root.querySelectorAll('main button:not(.close):not([data-do="cancel"]),main input,main select,main textarea,.tab,.gear')) {
+        for(const b of root.querySelectorAll('main button:not(.close):not([data-do="cancel"]),main input,main select,main textarea,.tab,.gear,.skin-toggle')) {
             if(on){if(!b.disabled){b.disabled=true;b.dataset.hsjBusy='1';}}
             else if(b.dataset.hsjBusy){b.disabled=false;delete b.dataset.hsjBusy;}
         }
@@ -98,9 +191,9 @@ function launch() {
     function header(){
         const issue=viewIssue(),d=state.page==='proof'?state.draft:issue;
         $('header').innerHTML=landscape(d?.theme||'river')+`<div class="heading">
-            ${act('rename',icon('paper',23)+'<span>'+esc(state.record.title)+'</span>','brand','title="点击更改刊名"')}
+            ${act('rename',icon('paper',23)+'<span>'+esc(state.record.title)+'</span>',state.record.title==='环世界'?'brand imprint':'brand','title="点击更改刊名"')}
             ${act('min',icon('close',23),'close','aria-label="缩成半透明浮标" title="缩小"')}</div>
-            ${act('issue','<span>'+esc(d?.time||'从聊天楼层确定时间')+'</span>'+icon('down',15),'date','title="查看刊期或跟随最新楼层"')}`;
+            ${act('issue','<span>'+esc(d?.time||'从聊天楼层确定时间')+'</span>'+icon('down',15),(d?.time?.length>12?'date long':'date'),'title="查看刊期或跟随最新楼层"')}`;
         tabs.forEach((tab,i)=>tab.setAttribute('aria-current',String(state.idx===i&&state.page!=='settings')));
         $('.gear').setAttribute('aria-current',String(state.page==='settings'));
     }
@@ -157,7 +250,7 @@ function launch() {
     }
     let modelList=null;
     function settings(){
-        bar('API 设置','<span class="release">v1.6.0</span>','back');
+        bar('API 设置','<span class="release">v1.8.0</span>','back');
         const c=context(), modes={direct:'自定义 API · 浏览器直连'};
         if(c.providerRequests?.send&&c.providerRequests?.createKeyButton&&c.providerRequests?.hasKey)modes.managed='自定义 API · 酒馆托管';
         if(typeof c.generateRaw==='function')modes.current='跟随酒馆当前连接';
@@ -329,6 +422,35 @@ function launch() {
         el.hidden=false;
         el.innerHTML=b.entries.map((r,n)=>`<label class="check"><input type="checkbox" data-entry="${i}" data-pos="${n}"${tick(!state.omitted.has(JSON.stringify([b.id,n])))}><span>${esc((r.label||r.keys||r.text).slice(0,55))}</span></label>`).join('');
     }
+    // One editor appears at a time. Changing the voice never starts a request.
+    const voiceOptions=Object.fromEntries(Object.entries(voices).map(([k,v])=>[k,v[0]]));
+    function voiceFields(d){
+        const v=voiceOf(d);
+        return `<div class="voice-fields">
+            ${dropdown('dtone','撰写语气',options(voiceOptions,v.key))}
+            <label id="toneCustom" class="field"${v.key==='custom'?'':' hidden'}>写下你喜欢的口吻
+            <textarea id="dtoneText" rows="3" maxlength="300" placeholder="例如 嘴上爱挖苦，写到普通人又有点心软。少用感叹号。">${esc(d?.toneText||'')}</textarea></label>
+            <div class="voice-note" id="toneNote" aria-live="polite"></div></div>`;
+    }
+    function toneValues(validate=false){
+        const tone=val('dtone')||'auto',toneText=val('dtoneText');
+        if(validate&&tone==='custom'&&!toneText){
+            $('#dtoneText').focus();
+            throw new Error('请写下自定义语气，或选一种现成的口吻。');
+        }
+        return {tone,toneText:validate&&tone!=='custom'?'':toneText};
+    }
+    function syncVoice(){
+        if(!$('#dtone'))return;
+        const input=toneValues(),v=voiceOf(input);
+        $('#toneCustom').hidden=v.key!=='custom';
+        $('#toneNote').textContent=v.example?'例　'+v.example:v.key==='custom'?'可写语气、用词和节奏。渠道和立场仍按各自的设置。':'沿用各栏目原有的口吻。选其他语气可看同一条消息的不同写法。';
+        if(state.page==='desk'||(state.page==='proof'&&!state.review.reframe))state.voiceDraft=input;
+    }
+    function voiceLabel(d){
+        const v=voiceOf(d);
+        return v.label+(v.extra?' · '+v.extra:'');
+    }
     function desk(){
         bar('定下这一期',act('settings',icon('gear',18)+' 接口','action'),viewIssue()?'home':'');
         if(!current){
@@ -347,6 +469,7 @@ function launch() {
         <h3>剧情时间</h3>
         ${hints.length?'<div class="observation">#'+hints[0].floor+' 楼　'+esc(hints[0].quote)+'</div>':hint('未找到明确的时间标记。可继续识别，或在下一步手填。')}
         ${hint('从当前选中的回复往前读，优先看最新场景和状态栏。识别后由你核对。')}
+        ${voiceFields(state.voiceDraft||viewIssue())}
         <div class="row book-row"><h3>读取范围</h3>${act('reload',icon('refresh',16)+'更新世界书','link','title="从酒馆重新读取角色卡和世界书"')}</div>
         <div id="bookStatus" class="observation" hidden></div>
         ${state.sources?sourcesList(state.sources):hint('正在读取角色和世界书…')}
@@ -355,7 +478,7 @@ function launch() {
         ${state.shelf.src?hint('改过角色卡或世界书后，再点「更新世界书」。'):''}
         ${hint('资料和进度保存在本机。拟刊时向所选 API 发送选中的资料或摘要，以及最近楼层。最多收录一则公开事件。')}
         </div>`;
-        sourceCount();
+        syncVoice();sourceCount();
     }
     // Keep the published issue on its original sources during updates.
     async function issueRows(s,d){
@@ -417,7 +540,7 @@ function launch() {
     async function plan(){
         if(!state.sources||!current)throw new Error('请先打开聊天并读取资料。');
         try{validateConfig(context(),cfg);}catch(e){push('settings');message(e.message,true);return;}
-        const s=state,c=context(),rows=selectedRows();
+        const s=state,c=context(),rows=selectedRows(),voice=toneValues(true);
         if(!rows.length&&!recent(c,cfg.depth).length)throw new Error('没有选中设定，也没有可供判断的聊天楼层。');
         return task(async({signal,note,check})=>{
             const api=makeClient(c,cfg,signal);
@@ -445,7 +568,7 @@ function launch() {
             // Pin only the selected digest blocks to this issue. A later book
             // refresh must never change what an existing issue can reference.
             const excerpts=s.shelf.final?.raw===rawBooks(rows)?s.shelf.final.excerpts:undefined;
-            s.draft={...d,hash,excerpts,stableRefs:true,chatMark,depth:cfg.depth,chosen:[...s.choice],omitted:[...s.omitted],manual:[...s.manual]};
+            s.draft={...d,...voice,hash,excerpts,stableRefs:true,chatMark,depth:cfg.depth,chosen:[...s.choice],omitted:[...s.omitted],manual:[...s.manual]};
             s.review={book,rows,names:s.sources.names,hash,hints,last,manualReason};
             push('proof');
         });
@@ -509,8 +632,9 @@ function launch() {
     function rememberForm(){
         if(state?.page!=='proof'||!$('#dmedium'))return;
         const f=state.review.form={};
-        for(const id of ['dplace','dmedium','dview','dtime','dtheme','firstCol'])f[id]=$('#'+id).value;
+        for(const id of ['dplace','dmedium','dview','dtone','dtoneText','dtime','dtheme','firstCol'])f[id]=$('#'+id).value;
         if($('#publish'))f.publish=$('#publish').checked;
+        syncVoice();
         const angle=lens({medium:val('dmedium'),view:val('dview'),place:val('dplace')});
         $('#lensNote').textContent=angle.brief;
         for(const b of root.querySelectorAll('[data-do=channel]'))b.setAttribute('aria-pressed',String(presets[Number(b.dataset.i)]===val('dmedium')));
@@ -529,7 +653,9 @@ function launch() {
         <div class="channel-list" aria-label="常用渠道">${['综合','娱乐','网文','财经'].map((label,i)=>act('channel',label,'preset','data-i="'+i+'"')).join('')}</div>
         <label class="field">阅读视角与立场 <small>可选</small><textarea rows="2" id="dview" maxlength="320" placeholder="例如 人在国外，给当地追星的留学生看">${esc(d.view||'')}</textarea></label>
         <div class="observation lens-note" id="lensNote"></div>
+        ${voiceFields(d)}
         ${dropdown('dtheme','报头小景',options(themes,d.theme))}
+        <p class="note motif-hint">这个小景会在初始皮肤中显示。其他皮肤使用各自的插画。</p>
         ${dropdown('firstCol','先读哪一栏',options(Object.fromEntries(columns.map((c,i)=>[i,c.name])),String(state.idx)))}
         ${memoryUI()}
         ${d.spot?`<label class="check"><input type="checkbox" id="publish" checked>允许收录 1 则公开事件 · ${columns[d.spot.index].name} · #${d.spot.floor} 楼</label><div class="observation"><b>${esc(d.spot.news.title)}</b><br>${esc(d.spot.news.text)}<br><br>${esc(d.spot.news.kind)} · ${esc(d.spot.news.by)}<br>${esc(d.spot.news.back)}</div>${hint('若事件不合本期渠道与立场，会改用独立消息。')}`:
@@ -547,9 +673,9 @@ function launch() {
         const d=viewIssue(),other=state.record.other;
         const printed=d.spot&&d.sections[d.spot.index]?.find(a=>a.publicEvent);
         pane.innerHTML=`<div class="section"><h3>${esc(state.record.title)}</h3>
-        <div class="observation">${esc(d.time)}<br>${esc(d.place)} · ${esc(d.medium)}${d.view?'<br>'+esc(d.view):''}</div>
+        <div class="observation">${esc(d.time)}<br>${esc(d.place)} · ${esc(d.medium)}${d.view?'<br>'+esc(d.view):''}<br>撰写语气 · ${esc(voiceLabel(d))}</div>
         ${act('reframe','同一期换个视角','secondary wide')}
-        ${other?act('compare','切换对照版 · '+esc(other.medium),'link wide')+hint([other.place,other.view].filter(Boolean).join(' · ')):''}
+        ${other?act('compare','切换对照版 · '+esc(other.medium),'link wide')+hint([other.place,other.view,voiceLabel(other)].filter(Boolean).join(' · ')):''}
         ${memoryUI()}
         <p>${d.manualTime?'本期时间经手动填写或修改。':clockLines(d.clocks)}</p>
         ${hint(printed?'公开事件收录于「'+columns[d.spot.index].name+'」 · '+printed.title:d.spot&&!d.sections[d.spot.index]?'待「'+columns[d.spot.index].name+'」采写时核对公开事件。':'本期没有刊登聊天事件。')}
@@ -560,7 +686,7 @@ function launch() {
         ${act('rename','修改刊名','secondary wide')}
         </div>`;
     }
-    const editionCopy=d=>({place:d.place,medium:d.medium,view:d.view,theme:d.theme,sections:d.sections,spot:d.spot,editedLens:d.editedLens,idx:state.idx});
+    const editionCopy=d=>({place:d.place,medium:d.medium,view:d.view,tone:d.tone||'auto',toneText:d.toneText||'',theme:d.theme,sections:d.sections,spot:d.spot,editedLens:d.editedLens,idx:state.idx});
     function reframe(){
         return task(async t=>{
             const d=viewIssue(),data=await dataFor(d,t);
@@ -574,7 +700,8 @@ function launch() {
         const d=viewIssue(),next=state.record.other;
         if(!next)return;
         state.record.other=editionCopy(d);
-        const {idx,...changes}=next;
+        const {idx,...changes}={tone:'auto',toneText:'',...next};
+        state.voiceDraft=null;
         Object.assign(d,changes);
         state.idx=state.record.idx=idx;state.flipped.clear();state.stack=[];state.positions={};state.page='feed';
         state.review=null;state.draft=null;
@@ -600,7 +727,7 @@ function launch() {
         const s=state.review;
         if(!s.reframe&&context().chat.length-1!==s.last) throw new Error('聊天已经更新，请返回重新拟定刊期。');
         const idx=Number(val('firstCol'));
-        const issue={...d,time,manualTime:!!(d.manualTime||time!==d.time),place,medium,view,editedLens:!!(d.editedLens||medium!==d.medium||place!==d.place||view),theme:val('dtheme'),title:state.record.title,
+        const issue={...d,...toneValues(true),time,manualTime:!!(d.manualTime||time!==d.time),place,medium,view,editedLens:!!(d.editedLens||medium!==d.medium||place!==d.place||view),theme:val('dtheme'),title:state.record.title,
             spot:$('#publish')?.checked?d.spot:null,sections:{},last:s.last};
         if(rawBooks(s.rows)!==s.book) issue.digest=s.book;
         return task(async t=>{
@@ -616,7 +743,7 @@ function launch() {
             state.cache={book:s.book,rows:s.rows,names:s.names,hash:s.hash};
             state.record={issue,title:issue.title,manual:issue.manual,chosen:issue.chosen,omitted:issue.omitted,idx,other,knotsOn:!!state.record.knotsOn,knotsLimit:state.record.knotsLimit};
             state.idx=idx;state.flipped.clear();state.stack=[];state.positions={};state.page='feed';
-            state.review=null;state.draft=null;
+            state.review=null;state.draft=null;state.voiceDraft=null;
             const owner=state;
             render(false);revealTab();await storeRecord();
             check();
@@ -636,35 +763,54 @@ function launch() {
             ${dark&&a.aside?'<div class="seed"><b>追问</b>'+esc(a.aside)+'</div>':''}
             ${projectionStrip(a,i,dark)}
             <div class="bottom"><span class="pill ${dark?'sand':tones[i%4]}">${esc(kind)}</span>
-            ${act('event',icon('rise',17)+'推演','event-link'+(worked?' worked':''),`data-i="${i}" title="事态升级、暗流涌动与后续" aria-label="第 ${i+1} 则推演，事态升级、暗流涌动与后续"`)}
+            ${act('event',icon('rise',17)+'推演','event-link'+(worked?' worked':''),`data-i="${i}" title="事态、暗流、幽默、情感与后续" aria-label="第 ${i+1} 则推演，事态、暗流、幽默、情感与后续"`)}
             ${act('people',icon('group',17)+'可能性','person-link',`data-i="${i}"`)}</div>`;
     }
     // The folded news card always prints the original text first.
     function projectionStrip(a,i,dark){
-        const {rise,tide,up,down}=scenario(a);
-        const snippet=dark?down?.layers[0]:up?.title;
-        if(!snippet)return '';
-        const label=dark?levels.tide[tide]:levels.rise[rise];
-        return act('event','<span>推演 · '+label+'</span><b>'+esc(snippet)+'</b>'+icon('right',15),
-            'projection-strip '+(dark?'cool':'warm'),`data-i="${i}" data-jump="${dark?'tide':'rise'}"`);
+        const picked=scenario(a);
+        const keys=(dark?['tide','emotion','humor']:['rise','humor','emotion']).filter(k=>picked[k]);
+        if(!keys.length)return '';
+        const key=keys[0],entry=picked.results[key];
+        const snippet=key==='tide'?entry.layers[0]:entry.title;
+        const label=keys.map(k=>levels[k][picked[k]]).join(' · ');
+        return act('event','<span>推演 · '+esc(label)+'</span><b>'+esc(snippet)+'</b>'+icon('right',15),
+            'projection-strip',`data-i="${i}" data-jump="${key}"`);
     }
-    function eventPicker(a,which){
-        const rise=which==='rise',label=rise?'事态升级':'暗流涌动',picked=scenario(a)[which];
+    const pickerInfo={
+        rise:['扩大影响范围','恢复原状'],
+        tide:['加深内部矛盾','只看原暗面'],
+        humor:['增添喜剧场面','撤去幽默'],
+        emotion:['加深人物牵绊','撤去情感']
+    };
+    function eventPicker(a,which,active){
+        const label=directionsByLayer[which],picked=active[which];
+        const [description,off]=pickerInfo[which];
         const buttons=levels[which].slice(1).map((text,i)=>{
             const n=i+1,done=!!a.paths?.choices?.[which+n];
             const desc=done?'已保存，点按查看':'点按推演，会调用一次 API';
             return act('level',text,'event-level'+(done?' saved':''),
                 `data-layer="${which}" data-i="${n}" aria-pressed="${picked===n}" title="${desc}" aria-label="${label}，${text}，${desc}"`);
         }).join('');
-        return `<div class="event-picker ${rise?'warm':'cool'}">
-            <div class="event-label"><h3>${icon(which,19)}${label}</h3>
-            ${picked?act('level',rise?'恢复原状':'只看原暗面','link',`data-layer="${which}" data-i="0"`):
-            '<small>'+(rise?'扩大影响范围':'加深内部矛盾')+'</small>'}</div>
+        return `<div class="event-picker">
+            <div class="event-label"><h3>${icon(which,18)}${label}</h3>
+            ${picked?act('level',off,'link',`data-layer="${which}" data-i="0"`):
+            '<small>'+description+'</small>'}</div>
             <div class="level-set" role="group" aria-label="${label}">${buttons}</div>
             </div>`;
     }
     function sectionHead(kind,heading,marker){
-        return `<div class="event-label"><h3>${icon(kind,19)}${esc(heading)}</h3><small>${esc(marker)}</small></div>`;
+        return `<div class="event-label"><h3>${icon(kind,18)}${esc(heading)}</h3><small>${esc(marker)}</small>
+            ${act('top',icon('down',14),'link return-levels','aria-label="回到档位" title="回到档位"')}</div>`;
+    }
+    function sceneHTML(active,key){
+        const scene=active.results[key];
+        if(!scene)return '';
+        return `<section class="case-block scene" id="result-${key}">
+            ${sectionHead(key,levels[key][active[key]],directionsByLayer[key])}
+            <h3 class="case-title">${esc(scene.title)}</h3>
+            ${scene.beats.map(text=>'<p class="copy">'+esc(text)+'</p>').join('')}
+            </section>`;
     }
     function detailLine(title,text){
         return `<div class="case-line"><b>${esc(title)}</b><p class="copy">${esc(text)}</p></div>`;
@@ -687,8 +833,8 @@ function launch() {
     }
     function eventPage(){
         const a=selected()[state.item],b=branchFor(a);
-        const {rise,tide,up,down}=scenario(a);
-        bar('事件推演',rise||tide?act('resetEvent','还原两项','action'):'','returnFeed');
+        const active=scenario(a),{rise,tide,up,down}=active;
+        bar('事件推演',active.label?act('resetEvent','全部还原','action'):'','returnFeed');
         pane.innerHTML=`<div class="event-page">
             <details class="event-source"><summary>
                 <span>${esc(a.tag)} · ${esc(a.when)} · ${esc(a.where)}</span>
@@ -696,25 +842,26 @@ function launch() {
                 <p class="copy">${esc(a.text)}</p>
                 <details><summary>原暗面 · ${esc(a.by)}</summary><p class="copy">${esc(a.back)}</p></details>
             </details>
-            ${eventPicker(a,'rise')}
-            ${eventPicker(a,'tide')}
+            ${Object.keys(levels).map(k=>eventPicker(a,k,active)).join('')}
             <div class="event-actions">${act('ending',icon('time',16)+(b?.endings?.length?'查看后续':'推演后续'),'primary')}
             ${act('people',icon('group',17)+'人物可能性','secondary',`data-i="${state.item}"`)}</div>
-            <p class="case-tip">每档首次点选即推演，小点表示已保存。可只选一项，也可直接推演原事后续。</p>
-            ${up?`<section class="case-block warm" id="result-rise">
+            <p class="case-tip">四项可自由搭配。首次点选会调用 API，带小点的档位可直接回看。</p>
+            ${up?`<section class="case-block" id="result-rise">
             ${sectionHead('rise',levels.rise[rise],'事态推演')}
             <h3 class="case-title">${esc(up.title)}</h3>
             <p class="copy">${esc(up.change)}</p>
             ${detailLine('谁受影响',up.impact)}
             ${detailLine('身在现场',up.choice)}</section>`:''}
-            ${down?`<section class="case-block cool" id="result-tide">
+            ${down?`<section class="case-block" id="result-tide">
             ${sectionHead('tide',levels.tide[tide],'暗流推演')}
             <details class="prior"><summary>原暗面 · ${esc(a.by)}</summary><p class="copy">${esc(a.back)}</p></details>
             ${down.layers.map((text,i)=>detailLine('第'+['一','二','三'][i]+'层',text)).join('')}
             ${detailLine('可追查的线索',down.clue)}</section>`:''}
+            ${sceneHTML(active,'humor')}
+            ${sceneHTML(active,'emotion')}
             ${endingHTML(b)}
-            <p class="case-tip">仅作用于这一条。后续和人物跟随当前组合，推演不写入正文、世界书或千千结。</p>
-            ${up||down||b?.endings?.length?act('top',icon('rise',16)+'回到档位','link wide'):''}
+            <p class="case-tip">只推演本条。后续和人物按组合保存，不写入正文、世界书或千千结。</p>
+            ${active.label||b?.endings?.length?act('top',icon('rise',16)+'回到档位','link wide'):''}
         </div>`;
     }
     function seekResult(which){
@@ -878,6 +1025,10 @@ function launch() {
         if(a==='min'){minimize();return;}
         if(a==='cancel'){job?.abort.abort();return;}
         if(job||!state)return;
+        if(a==='skins'){showChooser();return;}
+        if(a==='unpick'){hideChooser(true);return;}
+        if(a==='wear'){wear(button.dataset.look);return;}
+        hideChooser();
         if(a!=='dismiss')message();
         switch(a){
             case 'dismiss':message();break;
@@ -915,7 +1066,7 @@ function launch() {
             }
             case 'clear':
                 if(button.dataset.confirm!=='yes'){button.dataset.confirm='yes';button.textContent='再次点击，删除本聊天的刊物';return;}
-                state.knots=null;state.memoryNote='';state.record={title:state.record.title};state.positions={};state.flipped.clear();state.cache=null;
+                state.knots=null;state.memoryNote='';state.record={title:state.record.title};state.voiceDraft=null;state.positions={};state.flipped.clear();state.cache=null;
                 if(state.shelf.pinned){delete state.shelf.pinned;await saveShelf(state);}
                 await storeRecord();return goDesk();
             case 'clearBooks':{
@@ -960,7 +1111,7 @@ function launch() {
             case 'level':return setLevel(button.dataset.layer,i);
             case 'resetEvent':{
                 const row=selected()[state.item];
-                chooseLayer(row,'rise',0);chooseLayer(row,'tide',0);
+                for(const k of Object.keys(levels))chooseLayer(row,k,0);
                 updateEvent();await storeRecord();break;
             }
             case 'ending':
@@ -990,6 +1141,7 @@ function launch() {
     async function changeChat(force=false){
         const key=chatKey(context());
         if(current===key&&state&&!force)return;
+        hideChooser();
         const run=++epoch;
         job?.abort.abort();job=null;busy(false);message();
         current=key;state=null;fold=null;
@@ -1124,6 +1276,7 @@ function launch() {
     float.addEventListener('lostpointercapture',dragEnd);
     float.addEventListener('click',e=>{if(e.detail===0||performance.now()>bypass)open();});
     function minimize(){
+        hideChooser();
         if(!dialog.hidden) {
             fold={y:keyboard?.shrank&&keyboard.el.isConnected?keyboard.top:pane.scrollTop,nav:nav.scrollTop,s:state};
             keyboard=null;
@@ -1142,6 +1295,7 @@ function launch() {
         fold=null;
         if(dialog.hidden){
             dialog.hidden=false;
+            paint();
             if(dialog.hasAttribute('popover')){
                 try{dialog.showPopover();}catch{dialog.removeAttribute('popover');}
             }
@@ -1153,6 +1307,7 @@ function launch() {
         const needSettings=showSettings===true;
         const ready=()=>{
             if(!state||job)return;
+            if(needSettings)hideChooser();
             if(needSettings&&state.page!=='settings')push('settings');
             else if(state.page==='desk'){savePosition();render();}
             else void checkDate();
@@ -1173,7 +1328,7 @@ function launch() {
     });
     dialog.addEventListener('keydown',e=>{
         e.stopPropagation();
-        if(e.key==='Escape'&&!e.isComposing){e.preventDefault();minimize();return;}
+        if(e.key==='Escape'&&!e.isComposing){e.preventDefault();if(chooser.hidden)minimize();else hideChooser(true);return;}
         if(e.key==='Enter'&&e.target.id==='title'&&!e.isComposing){e.preventDefault();root.querySelector('[data-do="saveName"]').click();}
     });
     dialog.addEventListener('change',e=>{
@@ -1186,6 +1341,7 @@ function launch() {
         }
         if(t.id==='knotsLimit'){state.record.knotsLimit=Number(t.value);void storeRecord();}
         if(state?.page==='proof')rememberForm();
+        else if(state?.page==='desk'&&(e.target.id==='dtone'||e.target.id==='dtoneText'))syncVoice();
         if(t.id==='mode'){modelList=null;changeMode();message();}
         if(t.id==='modelSelect'&&t.value){
             $('#model').value=t.value;
@@ -1205,6 +1361,7 @@ function launch() {
     });
     dialog.addEventListener('input',e=>{
         if(state?.page==='proof')rememberForm();
+        else if(state?.page==='desk'&&(e.target.id==='dtone'||e.target.id==='dtoneText'))syncVoice();
         if(e.target.id==='url'||e.target.id==='key'){
             modelList=null;message();
             if(e.target.id==='url'){
