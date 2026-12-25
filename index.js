@@ -1,6 +1,6 @@
-import {context,chatKey,readSources,linkSources,material,recent,candidates,fingerprint,getIssue,putIssue,uid} from './sources.js?v=1.4.0';
-import {makeClient,defaults,profiles,remember,hasKey,endpoint,validateConfig,readModels} from './client.js?v=1.4.0';
-import {columns,themes,prepareBooks,bookInfo,planIssue,rawBooks,makeColumn,peopleFor} from './press.js?v=1.4.0';
+import {context,chatKey,readSources,linkSources,material,recent,candidates,fingerprint,getIssue,putIssue,uid} from './sources.js?v=1.4.1';
+import {makeClient,defaults,profiles,remember,hasKey,endpoint,validateConfig,readModels} from './client.js?v=1.4.1';
+import {columns,themes,prepareBooks,bookInfo,planIssue,rawBooks,makeColumn,peopleFor} from './press.js?v=1.4.1';
 import {icon,landscape,rail} from './art.js';
 
 const NS='huanshijie_press';
@@ -27,7 +27,7 @@ function launch() {
     const root=host.attachShadow({mode:'open'});
     const $=s=>root.querySelector(s);
     const cssURL=new URL('./style.css',import.meta.url);
-    cssURL.searchParams.set('v','1.4.0');
+    cssURL.searchParams.set('v','1.4.1');
     const style=`<link rel="stylesheet" href="${esc(cssURL.href)}">`;
     root.innerHTML=style+`<button type="button" class="float" aria-label="展开环世界，按住可拖动" title="打开环世界 · 按住拖动">${icon('paper',24)}</button>
     <section class="panel" role="dialog" aria-label="环世界社会讯息" tabindex="-1" hidden><aside><nav aria-label="栏目">${columns.map((c,i)=>
@@ -155,7 +155,7 @@ function launch() {
     }
     let modelList=null;
     function settings(){
-        bar('API 设置','<span class="release">v1.4.0</span>','back');
+        bar('API 设置','<span class="release">v1.4.1</span>','back');
         const c=context(), modes={direct:'自定义 API · 浏览器直连'};
         if(c.providerRequests?.send&&c.providerRequests?.createKeyButton&&c.providerRequests?.hasKey)modes.managed='自定义 API · 酒馆托管';
         if(typeof c.generateRaw==='function')modes.current='跟随酒馆当前连接';
@@ -185,7 +185,7 @@ function launch() {
             <div id="addrNote" class="note"></div>
             <details><summary>取材与生成</summary>
             <div class="pair">${field('depth','最近楼层数',cfg.depth,'type="number" min="0" max="150"') }${field('budget','每批输入字数',cfg.budget,'type="number" min="2000" step="1"')}</div>
-            ${hint('世界书总字数不限。建议每批 12000 字，模型上下文较小时可调低。楼层数填 0 可手填剧情时间。')}
+            ${hint('原文按批读取，建议每批 12000 字。长摘要在本机按需选段，不额外调用模型。楼层数填 0 可手填剧情时间。')}
             <div class="pair"><div id="limit">${field('tokens','回复上限 (token)',cfg.tokens,'type="number" min="0" step="1"')}</div>${field('timeout','超时秒数',cfg.timeout,'type="number" min="20" max="900"')}</div>
             <div id="temperature">${field('temp','温度（可留空）',cfg.temperature,'type="number" min="0" max="2" step="0.01"')}</div>
             ${hint('回复上限只控制模型单次输出，无需按整本书的字数填写。自定义接口填 0 可省略该参数。')}
@@ -294,13 +294,13 @@ function launch() {
         n.textContent=`选中 ${rows.length} 条设定 · ${info.raw.length} 字 · ${all.length} 层${long?'（'+long+' 层取节选）':''}`;
         const status=$('#bookStatus'),button=$('[data-do=plan]');
         let label='拟定本期',line='';
-        if(info.cached){
+        if(info.cached||(info.parts?.length&&info.done===info.parts.length)){
             label='沿用摘要，拟定本期';
-            line='世界书已整理 · 本次使用本地摘要';
+            line=info.cached?'世界书已整理 · 本次使用本地摘要':`${info.done} 批原文已整理 · 可直接拟刊`;
         }else if(info.parts){
             const total=info.parts.length,done=info.done;
             label=done?'继续整理并拟定本期':'整理世界书并拟定本期';
-            line=done===total?'原文已全部整理 · 继续合并摘要':done?
+            line=done?
                 `可沿用 ${done} / ${total} 批 · 还需整理 ${total-done} 批`:
                 `原文共 ${total} 批 · 每完成一批自动保存`;
         }else if(info.raw){
@@ -346,10 +346,10 @@ function launch() {
         ${hints.length?'<div class="observation">#'+hints[0].floor+' 楼　'+esc(hints[0].quote)+'</div>':hint('未找到明确的时间标记。可继续识别，或在下一步手填。')}
         ${hint('从当前选中的回复往前读，优先看最新场景和状态栏。识别后由你核对。')}
         <div class="row book-row"><h3>读取范围</h3>${act('reload',icon('refresh',16)+'更新世界书','link','title="从酒馆重新读取角色卡和世界书"')}</div>
-        ${state.shelf.src?hint('沿用这段聊天的本地资料。改过角色卡或世界书后，点上方更新。'):''}
+        <div id="bookStatus" class="observation" hidden></div>
         ${state.sources?sourcesList(state.sources):hint('正在读取角色和世界书…')}
         <div id="summary" class="note"></div>
-        <div id="bookStatus" class="observation" hidden></div>
+        ${state.shelf.src?hint('改过角色卡或世界书后，再点「更新世界书」。'):''}
         ${hint('资料和进度保存在本机。拟刊时向所选 API 发送选中的资料或摘要，以及最近楼层。最多收录一则公开事件。')}
         </div>`;
         sourceCount();
@@ -439,7 +439,10 @@ function launch() {
             }
             const hash=await fingerprint(rows),chatMark=await fingerprint(msgs);
             check();
-            s.draft={...d,hash,stableRefs:true,chatMark,depth:cfg.depth,chosen:[...s.choice],omitted:[...s.omitted],manual:[...s.manual]};
+            // Pin only the selected digest blocks to this issue. A later book
+            // refresh must never change what an existing issue can reference.
+            const excerpts=s.shelf.final?.raw===rawBooks(rows)?s.shelf.final.excerpts:undefined;
+            s.draft={...d,hash,excerpts,stableRefs:true,chatMark,depth:cfg.depth,chosen:[...s.choice],omitted:[...s.omitted],manual:[...s.manual]};
             s.review={book,rows,names:s.sources.names,hash,hints,last,manualReason};
             push('proof');
         });
@@ -682,7 +685,7 @@ function launch() {
                 const owner=state;
                 owner.shelf={};owner.sources=null;owner.cache=null;owner.review=null;owner.draft=null;
                 owner.temporary=false;owner.scan++;
-                if(owner.record.issue)delete owner.record.issue.digest;
+                if(owner.record.issue){delete owner.record.issue.digest;delete owner.record.issue.excerpts;}
                 const [,deleted]=await Promise.all([storeRecord(),putIssue(owner.shelfKey,null)]);
                 if(owner!==state)return;
                 await goDesk();
