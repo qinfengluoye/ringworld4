@@ -1,0 +1,961 @@
+import {context,chatKey,readSources,linkSources,material,recent,candidates,fingerprint,getIssue,putIssue,uid} from './sources.js?v=1.4.0';
+import {makeClient,defaults,profiles,remember,hasKey,endpoint,validateConfig,readModels} from './client.js?v=1.4.0';
+import {columns,themes,prepareBooks,bookInfo,planIssue,rawBooks,makeColumn,peopleFor} from './press.js?v=1.4.0';
+import {icon,landscape,rail} from './art.js';
+
+const NS='huanshijie_press';
+const esc=x=>String(x??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+const sel=(a,b)=>a===b?' selected':'';
+const tick=on=>on?' checked':'';
+const options=(obj,val)=>Object.entries(obj).map(([k,v])=>`<option value="${esc(k)}"${sel(k,val)}>${esc(v)}</option>`).join('');
+const act=(a,label,cls='link',attrs='')=>`<button type="button" class="${cls}" data-do="${a}" ${attrs}>${label}</button>`;
+const field=(id,label,val,attrs='')=>`<label class="field">${label}<input id="${id}" value="${esc(val)}" ${attrs}></label>`;
+const dropdown=(id,label,opts)=>`<label class="field">${label}<select id="${id}">${opts}</select></label>`;
+const hint=t=>`<p class="note">${esc(t)}</p>`;
+const idOf=(s,i)=>s+':'+i;
+function launch() {
+    if(document.getElementById('hsj-world-press')) return;
+    const ctx=context();
+    const prefs=ctx?.extensionSettings;
+    const prefs0=prefs?.[NS]||{};
+    let cfg={...defaults,...prefs0};
+    if(!cfg.space) cfg.space=uid();
+    const sync=()=>{ if(prefs){ prefs[NS]={...cfg};context()?.saveSettingsDebounced?.(); } };
+    if(!prefs0.space) sync();
+    const host=document.createElement('div');
+    host.id='hsj-world-press';
+    const root=host.attachShadow({mode:'open'});
+    const $=s=>root.querySelector(s);
+    const cssURL=new URL('./style.css',import.meta.url);
+    cssURL.searchParams.set('v','1.4.0');
+    const style=`<link rel="stylesheet" href="${esc(cssURL.href)}">`;
+    root.innerHTML=style+`<button type="button" class="float" aria-label="展开环世界，按住可拖动" title="打开环世界 · 按住拖动">${icon('paper',24)}</button>
+    <section class="panel" role="dialog" aria-label="环世界社会讯息" tabindex="-1" hidden><aside><nav aria-label="栏目">${columns.map((c,i)=>
+        act('tab',icon(rail[i],23)+'<span>'+c.name+'</span>','tab',`data-i="${i}"`)).join('')}</nav>
+        ${act('settings',icon('gear',21)+'<span>API</span>','gear','title="API 与阅读设置" aria-label="API 设置"')}</aside>
+        <main><header></header><div class="bar"></div><div class="status" role="status" aria-live="polite"></div><div class="scroll"></div><footer hidden></footer></main></section>`;
+    document.body.append(host);
+    const dialog=$('.panel'),float=$('.float'),pane=$('.scroll'),nav=$('nav'),status=$('.status');
+    // A manual popover gets its own top layer, without a page mask or focus trap.
+    if(typeof dialog.showPopover==='function')dialog.setAttribute('popover','manual');
+    const tabs=[...root.querySelectorAll('.tab')];
+    const val=id=>$('#'+id)?.value?.trim()||'';
+    const setSize=()=>host.style.setProperty('--base',cfg.size+'px');
+    setSize();
+    let current=null,epoch=0,job=null,fold=null,state=null,noticeTimer;
+    const viewIssue=()=>state.record.issue;
+    const selected=()=>viewIssue()?.sections?.[state.idx];
+    const pageKey=()=>[state.page,state.idx,state.page==='people'?state.item:0].join('/');
+    const savePosition=()=>{if(state)state.positions[pageKey()]=pane.scrollTop;};
+    const dataKey=key=>cfg.space+'/'+(key||'unbound');
+    async function storeRecord(){
+        if(!state||!current)return;
+        const s=state;
+        if(!await putIssue(dataKey(current),s.record)&&s===state) message('浏览器未能持久保存本期，当前页面仍可阅读。',true);
+    }
+    function message(s='',error=false,busy=false){
+        clearTimeout(noticeTimer);
+        status.className='status'+(error?' error':'')+(busy?' busy':'');
+        status.innerHTML=s?(busy?icon('refresh',18):'')+'<span>'+esc(s)+'</span>'+
+            (busy?act('cancel','取消'):act('dismiss',icon('close',16),'link','aria-label="收起提示"')):'';
+        if(!busy&&!error&&s)noticeTimer=setTimeout(()=>{if(!job)message();},4200);
+        if(dialog.hidden&&s&&!busy)float.classList.add('unread');
+    }
+    function busy(on){
+        dialog.setAttribute('aria-busy',String(on));
+        float.classList.toggle('running',on);
+        for(const b of root.querySelectorAll('main button:not(.close):not([data-do="cancel"]),main input,main select,main textarea,.tab,.gear')) {
+            if(on){if(!b.disabled){b.disabled=true;b.dataset.hsjBusy='1';}}
+            else if(b.dataset.hsjBusy){b.disabled=false;delete b.dataset.hsjBusy;}
+        }
+    }
+    // A chat switch cancels work. Minimizing the dialog never cancels a job.
+    async function task(fn) {
+        if(job||!state)return;
+        const own={abort:new AbortController(),s:state,key:current};
+        job=own;
+        const signal=own.abort.signal;
+        function check() {
+            signal.throwIfAborted();
+            if(own!==job||state!==own.s||current!==chatKey(context()))throw new DOMException('切换聊天','AbortError');
+        }
+        const note=t=>{check();message(t,false,true);};
+        let feedback='';
+        try{
+            busy(true);note('正在读取…');
+            feedback=await fn({signal,note,check});
+            check();
+        }catch(e){
+            if(job===own)feedback=signal.aborted||e.name==='AbortError'?'已取消，原内容保留。':{err:e.message||'请求未完成，请重试。'};
+        }finally{
+            if(job===own){
+                job=null;busy(false);message(feedback?.err||feedback||'',!!feedback?.err);
+                if(dialog.hidden)float.classList.add('unread');
+            }
+        }
+    }
+    function header(){
+        const issue=viewIssue(),d=state.page==='proof'?state.draft:issue;
+        $('header').innerHTML=landscape(d?.theme||'river')+`<div class="heading">
+            ${act('rename',icon('paper',23)+'<span>'+esc(state.record.title)+'</span>','brand','title="点击更改刊名"')}
+            ${act('min',icon('close',23),'close','aria-label="缩成半透明浮标" title="缩小"')}</div>
+            ${act('issue','<span>'+esc(d?.time||'从聊天楼层确定时间')+'</span>'+icon('down',15),'date','title="查看刊期或跟随最新楼层"')}`;
+        tabs.forEach((tab,i)=>tab.setAttribute('aria-current',String(state.idx===i&&state.page!=='settings')));
+        $('.gear').setAttribute('aria-current',String(state.page==='settings'));
+    }
+    async function checkDate(){
+        if(!state||job||state.page!=='feed')return;
+        const owner=state,issue=state.record.issue;
+        if(!issue?.chatMark||!issue.depth)return;
+        const stamp=await fingerprint(recent(context(),issue.depth));
+        if(owner!==state||state.page!=='feed'||issue!==state.record.issue||job)return;
+        const changed=stamp!==issue.chatMark;
+        $('.date')?.classList.toggle('changed',changed);
+        if(changed&&!status.textContent&&owner.noted!==stamp) {
+            owner.noted=stamp;
+            message('楼层有更新。点报头下的时间，可以按最新剧情出新一期。');
+        }
+    }
+    function bar(title,right='',back='',count=''){
+        $('.bar').innerHTML=`<div class="bar-left">${back?act(back,icon('left',20),'backbtn','aria-label="返回"'):''}<h2>${esc(title)}</h2>${count?'<span class="count">'+esc(count)+'</span>':''}</div>${right}`;
+    }
+    function render(keep=true) {
+        dialog.dataset.page=state.page;
+        $('footer').hidden=state.page!=='settings';
+        $('footer').replaceChildren();
+        header();
+        switch(state.page){
+            case 'settings':settings();break;
+            case 'desk':desk();break;
+            case 'proof':proof();break;
+            case 'edition':edition();break;
+            case 'rename':rename();break;
+            case 'people':people();break;
+            default:feed();
+        }
+        pane.scrollTop=keep?(state.positions[pageKey()]||0):0;
+        if(dialog.hidden&&fold)fold.y=keep?(state.positions[pageKey()]||0):0;
+        if(state.page==='feed')void checkDate();
+        if(job)busy(true);
+    }
+    function go(page,keep=true){
+        savePosition();state.page=page;
+        if(!job)message();
+        render(keep);
+    }
+    function push(page){
+        state.stack.push(state.page);go(page,false);
+    }
+    const back=()=>go(state.stack.pop()||(viewIssue()?'feed':'desk'));
+    function rename(){
+        bar('自定义刊名','','back');
+        pane.innerHTML=`<div class="section">${field('title','报头名称',state.record.title,'maxlength="32" autocomplete="off"')}
+        ${hint('点击报头可随时改名。长标题会自动省略显示。只影响这段聊天，刷新栏目不会还原。')}
+        ${act('saveName','保存刊名','primary wide')}${act('resetName','恢复「环世界」','link wide')}</div>`;
+    }
+    let modelList=null;
+    function settings(){
+        bar('API 设置','<span class="release">v1.4.0</span>','back');
+        const c=context(), modes={direct:'自定义 API · 浏览器直连'};
+        if(c.providerRequests?.send&&c.providerRequests?.createKeyButton&&c.providerRequests?.hasKey)modes.managed='自定义 API · 酒馆托管';
+        if(typeof c.generateRaw==='function')modes.current='跟随酒馆当前连接';
+        if(profiles(c).length)modes.profile='读取酒馆连接预设';
+        let currentModel='';
+        try{if(c.mainApi==='openai')currentModel=c.getChatCompletionModel?.()||'';}catch{}
+        $('footer').innerHTML=`<div class="buttons">${act('test','测试连接','secondary')}${act('save','保存设置','primary')}</div>`;
+        const modelOpts=profiles(c).map(p=>`<option value="${esc(p.id)}"${sel(cfg.profile,p.id)}>${esc(p.name)}${p.model?' · '+esc(p.model):''}</option>`).join('');
+        pane.innerHTML=`<div class="section settings">
+            ${dropdown('mode','连接模式',options(modes,cfg.mode))}
+            <div id="connection">${dropdown('profile','使用已保存的连接','<option value="">选择预设</option>'+modelOpts)}
+                ${hint('使用该预设的地址、密钥和模型。更换模型请切换预设。')}</div>
+            <div id="current">${hint((currentModel?'当前模型为 '+currentModel+'。':'')+'将使用酒馆发消息时选用的连接、模型和生成参数。')}</div>
+            <div id="custom">${field('url','接口地址',cfg.url,'type="url" autocapitalize="off" spellcheck="false" autocomplete="off" placeholder="https://服务地址/v1"')}
+                <div id="direct">
+                    <div class="form-row"><label for="key">API 密钥</label>${act('forget','清除本页密钥','link')}</div>
+                    <input id="key" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="仅本页有效，无密钥可留空">
+                </div>
+                <div id="managed">${act('manage',icon('gear',17)+'管理此地址的密钥','secondary wide')}${hint('通过酒馆管理此主机的密钥。保存后回到此处测试连接。')}</div>
+                <div class="form-row models-row"><label for="modelSelect">可用模型</label>
+                    ${act('models',icon('refresh',16)+'读取模型','secondary read-btn')}</div>
+                <input type="search" id="modelSearch" aria-label="搜索模型" placeholder="输入关键词筛选模型" autocomplete="off" autocapitalize="off" spellcheck="false" hidden>
+                <select id="modelSelect" disabled></select>
+                ${field('model','模型 ID（可手填）',cfg.model,'autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="选择后自动填入，也可直接输入"')}
+            </div>
+            ${hint('测试只发一句问候。定刊时才提交所选设定和楼层。')}
+            <div id="addrNote" class="note"></div>
+            <details><summary>取材与生成</summary>
+            <div class="pair">${field('depth','最近楼层数',cfg.depth,'type="number" min="0" max="150"') }${field('budget','每批输入字数',cfg.budget,'type="number" min="2000" step="1"')}</div>
+            ${hint('世界书总字数不限。建议每批 12000 字，模型上下文较小时可调低。楼层数填 0 可手填剧情时间。')}
+            <div class="pair"><div id="limit">${field('tokens','回复上限 (token)',cfg.tokens,'type="number" min="0" step="1"')}</div>${field('timeout','超时秒数',cfg.timeout,'type="number" min="20" max="900"')}</div>
+            <div id="temperature">${field('temp','温度（可留空）',cfg.temperature,'type="number" min="0" max="2" step="0.01"')}</div>
+            ${hint('回复上限只控制模型单次输出，无需按整本书的字数填写。自定义接口填 0 可省略该参数。')}
+            ${current?act('clearBooks','清除本聊天的世界书缓存','link wide'):''}
+            </details>
+            <details><summary>手机阅读与浮标</summary>
+            ${dropdown('size','正文字号',options({'14':'小 · 14','15':'偏小 · 15','16':'标准 · 16','17':'中 · 17','18':'大 · 18','20':'特大 · 20'},String(cfg.size)))}
+            <label class="check"><input type="checkbox" id="showFloat"${tick(cfg.showFloat)}>缩小时显示半透明浮标</label>
+            ${act('resetFloat','重置浮标位置','link')}${hint('按住浮标可拖动。隐藏后可从输入栏旁的魔杖菜单重新打开。')}</details>
+            ${state.record.issue?'<hr class="line">'+act('clear','清除这份刊物','link wide'):''}
+        </div>`;
+        changeMode();
+    }
+    function changeMode(){
+        const mode=val('mode');
+        $('#direct').hidden=mode!=='direct';$('#managed').hidden=mode!=='managed';
+        $('#custom').hidden=$('#addrNote').hidden=!['direct','managed'].includes(mode);
+        $('#connection').hidden=mode!=='profile';$('#current').hidden=mode!=='current';
+        $('#limit').hidden=$('#temperature').hidden=mode==='current';
+        const secret=hasKey(val('url'));
+        $('#key').placeholder=secret?'本页已填写 · 留空沿用':'仅本页有效，无密钥可留空';
+        $('[data-do="forget"]').hidden=!secret;
+        try{$('#addrNote').textContent='生成地址 '+endpoint(val('url'));}
+        catch{$('#addrNote').textContent='可填基础地址或完整的 /chat/completions 地址。';}
+        drawModels();
+    }
+    function drawModels(){
+        const el=$('#modelSelect'),search=$('#modelSearch');
+        const list=modelList?.mode===val('mode')&&modelList.url===val('url')?modelList.ids:[];
+        search.hidden=list.length<=12;
+        if(search.hidden)search.value='';
+        const query=search.value.trim().toLowerCase();
+        const rows=query?list.filter(id=>id.toLowerCase().includes(query)):list;
+        const placeholder=!list.length?'点击上方「读取模型」':!rows.length?'没有匹配的模型':`请选择模型（${rows.length} 个）`;
+        const option=(v,t)=>{const o=document.createElement('option');o.value=v;o.textContent=t;return o;};
+        el.replaceChildren(option('',placeholder),...rows.map(id=>option(id,id)));
+        el.options[0].disabled=true;
+        el.disabled=!rows.length;
+        el.value=rows.includes(val('model'))?val('model'):'';
+        if(!rows.length)delete el.dataset.hsjBusy;
+    }
+    function customConfig(){
+        const custom={mode:val('mode'),url:val('url'),model:val('model')};
+        if(!['direct','managed'].includes(custom.mode))return {mode:custom.mode};
+        if(custom.url||val('key'))endpoint(custom.url);
+        if(custom.mode==='direct'&&val('key')){
+            remember(custom.url,val('key'));
+            $('#key').value='';changeMode();
+        }
+        return custom;
+    }
+    async function loadModelList(){
+        const custom=customConfig();
+        const listControl=$('#modelSelect');
+        await task(async({signal,note,check})=>{
+            note('正在读取可用模型…');
+            const ids=await readModels(context(),custom,signal);
+            check();
+            modelList={mode:custom.mode,url:custom.url,ids};
+            $('#modelSearch').value='';
+            if(ids.length===1&&!val('model'))$('#model').value=ids[0];
+            drawModels();
+            if(val('model')&&!ids.includes(val('model')))return '读到 '+ids.length+' 个模型。已填 ID 不在列表中，可重新选择或直接测试。';
+            return '已读取 '+ids.length+' 个模型'+(val('model')?'，可测试连接。':'，请下拉选择。');
+        });
+        if(listControl.isConnected&&!dialog.hidden){
+            // A newly displayed search box or status line can push the list
+            // past the bottom of a phone screen.
+            keepInPane(listControl.disabled?$('#model'):listControl);
+        }
+    }
+    function configFromUI(){
+        const result={...cfg,...customConfig(),profile:val('profile'),
+            size:Number(val('size')),showFloat:$('#showFloat').checked};
+        for(const k of ['depth','tokens','budget','timeout','temp']){
+            if(result.mode==='current'&&(k==='tokens'||k==='temp'))continue;
+            const el=$('#'+k);
+            if(!el.checkValidity()||k!=='temp'&&(!el.value||!Number.isSafeInteger(Number(el.value)))) {el.reportValidity();throw new Error('请检查生成参数的范围。');}
+            if(k==='temp')result.temperature=el.value===''?'':Number(el.value);
+            else result[k]=Number(el.value);
+        }
+        return result;
+    }
+    function settingsDone(){
+        cfg=configFromUI();sync();setSize();placeFloat();
+        back();
+        message('已保存。'+(cfg.mode==='direct'?'直连密钥仅在本页有效。':''));
+    }
+    function manageKey(){
+        const addr=endpoint(val('url'));
+        const handle=context().providerRequests.createKeyButton(addr,{label:'环世界'});
+        handle.hidden=true;document.body.append(handle);
+        try{handle.click();}finally{setTimeout(()=>handle.remove(),100);}
+    }
+    function selectedRows(){return material(state.sources,[...state.choice],[...state.omitted]);}
+    async function saveShelf(s){
+        if(!s.sources||!s.shelfKey)return;
+        Object.assign(s.shelf,{src:s.sources,chosen:[...s.choice],omitted:[...s.omitted],manual:[...s.manual]});
+        s.temporary=!await putIssue(s.shelfKey,s.shelf);
+    }
+    function sourceCount(){
+        const n=$('#summary');
+        if(!n||!state.sources)return;
+        const rows=selectedRows(),info=bookInfo(rows,cfg.budget,state.shelf);
+        const all=recent(context(),cfg.depth),long=all.filter(m=>m.cut).length;
+        n.textContent=`选中 ${rows.length} 条设定 · ${info.raw.length} 字 · ${all.length} 层${long?'（'+long+' 层取节选）':''}`;
+        const status=$('#bookStatus'),button=$('[data-do=plan]');
+        let label='拟定本期',line='';
+        if(info.cached){
+            label='沿用摘要，拟定本期';
+            line='世界书已整理 · 本次使用本地摘要';
+        }else if(info.parts){
+            const total=info.parts.length,done=info.done;
+            label=done?'继续整理并拟定本期':'整理世界书并拟定本期';
+            line=done===total?'原文已全部整理 · 继续合并摘要':done?
+                `可沿用 ${done} / ${total} 批 · 还需整理 ${total-done} 批`:
+                `原文共 ${total} 批 · 每完成一批自动保存`;
+        }else if(info.raw){
+            line=state.shelf.src?'沿用本地资料 · 短书直接使用原文':'本次直接使用选中原文';
+        }
+        status.textContent=line+(state.temporary?'。浏览器未能持久保存，仅本页可用。':'');
+        status.hidden=!status.textContent;
+        status.classList.toggle('alert',!!state.temporary);
+        button.textContent=label;
+    }
+    function sourcesList(src){
+        let html=src.warnings.map(w=>'<div class="observation alert">'+esc(w)+'</div>').join('');
+        html+=src.list.map((b,i)=>`<div class="source-line">
+            <label class="check"><input data-src="${i}" type="checkbox"${tick(state.choice.has(b.id))}><span>${esc(b.name)} <small>${b.type} · ${b.entries.length}</small></span></label>
+            ${b.entries.length?act('entries','条目','link',`data-i="${i}"`):''}</div>
+            <div class="entries" id="entries${i}" hidden></div>`).join('');
+        if(src.other.length)html+=`<details><summary>另选一本世界书</summary>
+            <select id="more" aria-label="手动添加世界书">${src.other.map(n=>'<option>'+esc(n)+'</option>').join('')}</select>${act('addBook','添加到本次取材','link')}</details>`;
+        return html;
+    }
+    function showEntries(i){
+        const el=$('#entries'+i),b=state.sources.list[i];
+        if(!el.hidden){el.hidden=true;return;}
+        el.hidden=false;
+        el.innerHTML=b.entries.map((r,n)=>`<label class="check"><input type="checkbox" data-entry="${i}" data-pos="${n}"${tick(!state.omitted.has(JSON.stringify([b.id,n])))}><span>${esc((r.label||r.keys||r.text).slice(0,55))}</span></label>`).join('');
+    }
+    function desk(){
+        bar('定下这一期',act('settings',icon('gear',18)+' 接口','action'),viewIssue()?'home':'');
+        if(!current){
+            pane.innerHTML=`<div class="blank">${icon('book',34)}<h3>先打开一段聊天</h3><p>这里会读取当前角色的设定与楼层时间。</p>${act('settings','设置外接 API','primary wide')}</div>`;
+            return;
+        }
+        let configOk=true;
+        try{validateConfig(context(),cfg);}catch{configOk=false;}
+        const msgs=recent(context(),cfg.depth),hints=candidates(msgs);
+        if(state.sources){
+            $('footer').hidden=false;
+            $('footer').innerHTML=act('plan','拟定本期','primary');
+        }
+        pane.innerHTML=`<div class="section">
+        ${!configOk?act('settings','设置外接 API','primary wide')+'<hr class="line">':''}
+        <h3>剧情时间</h3>
+        ${hints.length?'<div class="observation">#'+hints[0].floor+' 楼　'+esc(hints[0].quote)+'</div>':hint('未找到明确的时间标记。可继续识别，或在下一步手填。')}
+        ${hint('从当前选中的回复往前读，优先看最新场景和状态栏。识别后由你核对。')}
+        <div class="row book-row"><h3>读取范围</h3>${act('reload',icon('refresh',16)+'更新世界书','link','title="从酒馆重新读取角色卡和世界书"')}</div>
+        ${state.shelf.src?hint('沿用这段聊天的本地资料。改过角色卡或世界书后，点上方更新。'):''}
+        ${state.sources?sourcesList(state.sources):hint('正在读取角色和世界书…')}
+        <div id="summary" class="note"></div>
+        <div id="bookStatus" class="observation" hidden></div>
+        ${hint('资料和进度保存在本机。拟刊时向所选 API 发送选中的资料或摘要，以及最近楼层。最多收录一则公开事件。')}
+        </div>`;
+        sourceCount();
+    }
+    // Keep the published issue on its original sources during updates.
+    async function issueRows(s,d){
+        if(s.shelf.pinned?.hash===d.hash)return s.shelf.pinned;
+        if(!s.sources)return null;
+        const rows=material(s.sources,d.chosen,d.omitted,!d.stableRefs);
+        if(await fingerprint(rows)!==d.hash)return null;
+        return {rows,names:s.sources.names,hash:d.hash};
+    }
+    async function scan(update=false,added='',check=()=>{}){
+        const s=state;
+        if(!s||!current||(!update&&s.sources))return;
+        const turn=++s.scan;
+        const manual=added?[...new Set([...s.manual,added])]:s.manual;
+        const src=await readSources(context(),{manual,fresh:update});
+        check();
+        if(s!==state||s.scan!==turn||current!==chatKey(context()))return;
+        const prior=s.sources,d=s.record.issue;
+        if(prior&&src.missing?.some(id=>prior.list.some(b=>b.id===id)))
+            throw new Error('部分原有资料读取失败，仍保留上次缓存。请检查书名或绑定后再更新。');
+        if(added&&!src.list.some(b=>b.id==='book:'+added))throw new Error('未能读取所选世界书，原资料保留。');
+        if(prior&&d&&!s.shelf.pinned){
+            const pinned=await issueRows(s,d);
+            check();
+            if(s!==state||turn!==s.scan)return;
+            if(pinned)s.shelf.pinned=pinned;
+        }
+        const oldOmitted=prior?[...s.omitted]:(s.record.omitted||[]);
+        const diff=linkSources(src,prior,oldOmitted);
+        if(!prior)s.choice=new Set(s.record.chosen||src.list.map(b=>b.id));
+        if(added)s.choice.add('book:'+added);
+        s.omitted=new Set(diff.omitted);
+        s.manual=manual;
+        s.sources=src;
+        if(!prior&&d?.digest&&!s.shelf.final){
+            const rows=selectedRows();
+            if(await fingerprint(rows)===d.hash)s.shelf.final={raw:rawBooks(rows),book:d.digest};
+        }
+        check();
+        if(s!==state||turn!==s.scan)return;
+        if(update||d?.digest)await saveShelf(s);
+        check();
+        if(s!==state||turn!==s.scan)return;
+        if(s.page==='desk'){savePosition();render();}
+        if(update){
+            if(added)return '已添加「'+added+'」。';
+            if(!prior)return '已从酒馆读取最新资料。';
+            const {added:count,edited,removed}=diff;
+            const changes=[count&&'新增 '+count+' 条',edited&&'修改 '+edited+' 条',removed&&'移除 '+removed+' 条'].filter(Boolean);
+            return changes.length?'已更新 · '+changes.join('，')+'。':'条目没有变化，已保留整理进度。';
+        }
+    }
+    function updateBooks(added=''){
+        return task(async({note,check})=>{
+            note('从酒馆更新角色卡和世界书…');
+            return scan(true,added,check);
+        });
+    }
+    async function plan(){
+        if(!state.sources||!current)throw new Error('请先打开聊天并读取资料。');
+        try{validateConfig(context(),cfg);}catch(e){push('settings');message(e.message,true);return;}
+        const s=state,c=context(),rows=selectedRows();
+        if(!rows.length&&!recent(c,cfg.depth).length)throw new Error('没有选中设定，也没有可供判断的聊天楼层。');
+        return task(async({signal,note,check})=>{
+            const api=makeClient(c,cfg,signal);
+            const checkpoint=async()=>{
+                check();await saveShelf(s);check();
+                if(s.page==='desk')sourceCount();
+            };
+            await checkpoint();
+            const book=await prepareBooks(api,rows,cfg.budget,note,s.shelf,checkpoint,check);
+            check();
+            // Always read the latest chat time independently from book processing.
+            const msgs=recent(context(),cfg.depth),hints=candidates(msgs),last=context().chat.length-1;
+            note('核对楼层时间和公开事件…');
+            let d,manualReason='';
+            try{d=await planIssue(api,book,msgs,hints,s.sources.names);}
+            catch(e){
+                check();
+                if(e.code!=='INVALID_JSON'&&e.code!=='INVALID_ISSUE')
+                    throw new Error('拟定刊期失败。'+e.message+' 已完成的世界书批次可沿用。');
+                d={clocks:[],time:'',place:'',medium:'',theme:'river',spot:null};
+                manualReason='刊期回复格式不完整。可以对照楼层手填时间、地区和载体，或返回重试，已存的批次可沿用。';
+            }
+            const hash=await fingerprint(rows),chatMark=await fingerprint(msgs);
+            check();
+            s.draft={...d,hash,stableRefs:true,chatMark,depth:cfg.depth,chosen:[...s.choice],omitted:[...s.omitted],manual:[...s.manual]};
+            s.review={book,rows,names:s.sources.names,hash,hints,last,manualReason};
+            push('proof');
+        });
+    }
+    function clockLines(clocks){
+        return clocks?.length?clocks.map(x=>'#'+x.floor+' 楼　'+esc(x.quote)).join('<br>'):'未核实到确切楼层，请手动填入时间。';
+    }
+    function proof(){
+        const d=state.draft;
+        bar('核对刊期','','back');
+        pane.innerHTML=`<div class="section">
+        ${state.review.manualReason?'<div class="observation alert">'+esc(state.review.manualReason)+'</div>':''}
+        ${state.temporary?'<div class="observation alert">本机存储不可用，整理进度仅在本页有效。</div>':''}
+        ${field('dtime','本期剧情时间',d.time,'placeholder="从楼层提取，亦可手动填入" maxlength="125"')}
+        <div class="observation">${clockLines(d.clocks)}</div>
+        ${state.review.hints.length?'<details><summary>核对其他楼层时间线索</summary>'+state.review.hints.map(v=>hint('#'+v.floor+'　'+v.quote)).join('')+'</details>':''}
+        ${field('dplace','当前地区',d.place,'placeholder="城镇、星区或地域" maxlength="45"')}
+        ${field('dmedium','消息载体与阅读视角',d.medium,'maxlength="110" placeholder="例如 本地百姓读到的坊间旬报"')}
+        ${dropdown('dtheme','报头小景',options(themes,d.theme))}
+        ${dropdown('firstCol','先读哪一栏',options(Object.fromEntries(columns.map((c,i)=>[i,c.name])),String(state.idx)))}
+        <hr class="line">
+        ${d.spot?`<label class="check"><input type="checkbox" id="publish" checked>收录 1 则公开事件 · ${columns[d.spot.index].name} · #${d.spot.floor} 楼</label><div class="observation"><b>${esc(d.spot.news.title)}</b><br>${esc(d.spot.news.text)}<br><br>${esc(d.spot.news.kind)} · ${esc(d.spot.news.by)}<br>${esc(d.spot.news.back)}</div>`:
+        hint('没有核实到适合刊登的公开事件。本期不引用聊天事件。')}
+        ${hint('每栏 15 条。切换到未读栏目时才调用 API，翻面免费。'+(state.record.issue?'新稿成功后才替换上期全部栏目。':''))}
+        ${act('issueStart',state.record.issue?'替换上期，开始阅读':'确定刊期，开始阅读','primary wide')}</div>`;
+    }
+    function edition(){
+        bar('本期信息','','back');
+        const d=viewIssue();
+        pane.innerHTML=`<div class="section"><h3>${esc(state.record.title)}</h3>
+        <div class="observation">${esc(d.time)}<br>${esc(d.place)} · ${esc(d.medium)}</div>
+        <p>${d.manualTime?'本期时间经手动填写或修改。':clockLines(d.clocks)}</p>
+        ${hint(d.spot?'公开事件仅收录于「'+columns[d.spot.index].name+'」 · '+d.spot.news.title:'本期没有刊登聊天事件。')}
+        ${hint('已读 '+Object.keys(d.sections).length+' / 13 栏。刷新单栏沿用本期时间。若剧情已前进，可按最新楼层重新定刊。')}
+        ${act('new','跟随最新楼层出新一期','primary wide')}
+        ${act('updateDesk',icon('refresh',16)+'更新世界书','secondary wide')}
+        ${hint('更新后可核对新资料。确认新一期并成功出刊前，原刊保持不变。')}
+        ${act('rename','修改刊名','secondary wide')}
+        </div>`;
+    }
+    async function dataFor(d,{check,note,signal}){
+        if(state.cache?.hash===d.hash)return state.cache;
+        const s=state;
+        note('载入本期的本地资料…');
+        if(!s.sources)await scan(false,'',check);
+        check();
+        const active=await issueRows(s,d);
+        check();
+        if(!active)throw new Error('本期选择的资料已变动。原刊仍可读，请点刊期重新选书、出刊。');
+        const book=d.digest??await prepareBooks(makeClient(context(),cfg,signal),active.rows,cfg.budget,note,s.shelf,()=>saveShelf(s),check);
+        check();
+        s.cache={...active,book};
+        return s.cache;
+    }
+    function startEdition(){
+        const d=state.draft,time=val('dtime'),place=val('dplace'),medium=val('dmedium');
+        if(!time||!place||!medium)throw new Error('请补齐剧情时间、所在地区和消息载体。');
+        const s=state.review;
+        if(context().chat.length-1!==s.last) throw new Error('聊天已经更新，请返回重新拟定刊期。');
+        const idx=Number(val('firstCol'));
+        const issue={...d,time,manualTime:time!==d.time,place,medium,theme:val('dtheme'),title:state.record.title,
+            spot:$('#publish')?.checked?d.spot:null,sections:{},last:s.last};
+        if(rawBooks(s.rows)!==s.book) issue.digest=s.book;
+        return task(async({signal,note,check})=>{
+            const latest=await fingerprint(recent(context(),d.depth));
+            check();
+            if(latest!==d.chatMark)throw new Error('楼层内容或选中的回复已更新，请返回重新拟定刊期。');
+            const rows=await makeColumn(makeClient(context(),cfg,signal),s.book,issue,idx,s.names,note);
+            check();issue.sections[idx]=rows;
+            state.cache=s;state.record={issue,title:issue.title,manual:issue.manual,chosen:issue.chosen,omitted:issue.omitted,idx};
+            state.idx=idx;state.flipped.clear();state.stack=[];state.positions={};state.page='feed';
+            state.review=null;state.draft=null;
+            const owner=state;
+            render(false);revealTab();await storeRecord();
+            check();
+            if(owner.shelf.pinned){delete owner.shelf.pinned;await saveShelf(owner);}
+        });
+    }
+    const tones=['','sand','blue','lilac'];
+    function newsHTML(a,i,dark) {
+        const kind=dark?a.kind:a.tag;
+        return `<div class="meta"><span><b>${String(i+1).padStart(2,'0')}</b>${esc(dark?a.where+' · 暗面':a.when+' · '+a.where)}</span>
+            ${act('flip',icon('flip',20)+(dark?'明面':'暗面'),'flip',`data-i="${i}" aria-pressed="${dark}"`)}</div>
+            <h3>${esc(a.title)}</h3>
+            ${dark?'<div class="by">'+icon('quote',16)+'<span>'+esc(a.by)+'</span></div>':''}
+            <p class="copy">${esc(dark?a.back:a.text)}</p>
+            <div class="bottom"><span class="pill ${dark?'sand':tones[i%4]}">${esc(kind)}</span>
+            ${act('people',icon('group',19)+'可能性'+icon('right',14),'person-link',`data-i="${i}"`)}</div>`;
+    }
+    function feed(){
+        const rows=selected(),c=columns[state.idx];
+        const control=act('refresh',icon('refresh',21),'action','aria-label="仅刷新本栏" title="仅刷新本栏"');
+        bar(c.name,control,'',rows?.length?rows.length+' 条':'');
+        if(!rows){
+            pane.innerHTML=`<div class="blank">${icon(rail[state.idx],34)}<h3>${c.name}</h3>
+            <p>${esc(c.voice)}</p>
+            ${act('refresh','生成本栏 15 条','primary wide')}</div>`;
+            return;
+        }
+        pane.innerHTML=rows.map((a,i)=>{
+            const dark=state.flipped.has(idOf(state.idx,i));
+            return `<article class="news${dark?' dark':''}" data-n="${i}">${newsHTML(a,i,dark)}</article>`;
+        }).join('')+`<div class="footnote">${esc(viewIssue().place)} · 本栏完 ${act('top','回到最上面','link wide')}</div>`;
+    }
+    function flip(i) {
+        const el=$('article[data-n="'+i+'"]'),a=selected()?.[i];
+        if(!el||!a||el.dataset.animating)return;
+        const token=idOf(state.idx,i);
+        const on=!state.flipped.has(token);
+        if(on)state.flipped.add(token);else state.flipped.delete(token);
+        const replace=()=>{
+            el.classList.toggle('dark',on);el.innerHTML=newsHTML(a,i,on);
+            delete el.dataset.animating;
+        };
+        if(!el.animate||matchMedia('(prefers-reduced-motion: reduce)').matches){replace();return;}
+        el.dataset.animating='yes';
+        const mid='perspective(850px) rotateY(86deg)';
+        const fx=el.animate([{transform:'none'},{transform:mid}],{duration:115,easing:'ease-in',fill:'forwards'});
+        fx.onfinish=()=>{
+            fx.cancel();replace();
+            el.animate([{transform:'perspective(850px) rotateY(-86deg)'},{transform:'none'}],{duration:135,easing:'ease-out'});
+        };
+    }
+    function refresh(){
+        const d=state.record.issue,idx=state.idx;
+        if(!d)return;
+        return task(async t=>{
+            const api=makeClient(context(),cfg,t.signal);
+            const {book,names}=await dataFor(d,t);
+            const news=await makeColumn(api,book,d,idx,names,t.note);
+            t.check();d.sections[idx]=news;
+            for(let i=0;i<15;i++)state.flipped.delete(idOf(idx,i));
+            state.positions[pageKey()]=0;
+            render(false);await storeRecord();
+        });
+    }
+    function people(){
+        const a=selected()[state.item],versions=a.versions||[],v=a.cursor||0,set=versions[v];
+        bar('可能性',act('reroll',icon('refresh',18)+' 换一组','action'),'returnFeed');
+        const top='<div class="inset">'+esc(a.title)+(set?' · '+set.length+' 人':'')+'</div>';
+        if(!set){
+            pane.innerHTML=top+`<div class="blank">${icon('group',35)}<h3>谁经历了这件事</h3>
+            <p>${'从世界书或当地社会选出 1 至 5 人，推演每个人在此事中的处境。'}</p>
+            ${act('reroll','推演人物','primary wide')}</div>`;
+            return;
+        }
+        pane.innerHTML=top+set.map((p,i)=>`<article class="person">
+            <div class="phead"><div class="seal ${p.source?'':'warm'}">${icon(p.source?'book':['leaf','tea','special','pen','eye'][i],23)}</div>
+            <div><div class="person-name">${esc(p.name)}
+            <span class="pill ${p.source?'':'sand'}">${p.source?'世界书':'新人物'}</span></div>
+            <div class="note">${esc(p.profile)}</div></div></div>
+            <div class="role">${esc(p.role)}</div>
+            ${p.story.map(x=>'<p class="copy">'+esc(x)+'</p>').join('')}
+            ${p.source?'<div class="note">设定出处 · '+esc(p.source)+'</div>':''}</article>`).join('')+
+            `<div class="footnote">仅为推演 · 未写入正文</div>`+
+            (versions.length>1?`<div class="page-history">${act('older',icon('left',17),'link','aria-label="上一组"'+(v===0?' disabled':''))}
+            第 ${v+1} / ${versions.length} 组${act('newer',icon('right',17),'link','aria-label="下一组"'+(v===versions.length-1?' disabled':''))}</div>`:'');
+    }
+    function reroll(){
+        const a=selected()[state.item];
+        return task(async t=>{
+            const api=makeClient(context(),cfg,t.signal);
+            const {book,rows}=await dataFor(state.record.issue,t);
+            t.note('推演相关人物的经历…');
+            const group=await peopleFor(api,book,rows,state.record.issue,a);
+            t.check();
+            a.versions=[...(a.versions||[]),group].slice(-5);
+            a.cursor=a.versions.length-1;
+            render(false);await storeRecord();
+        });
+    }
+    function revealTab(){
+        if(!state)return;
+        const b=tabs[state.idx],top=b.offsetTop;
+        if(top<nav.scrollTop)nav.scrollTop=top;
+        if(top+b.offsetHeight>nav.scrollTop+nav.clientHeight)nav.scrollTop=top+b.offsetHeight-nav.clientHeight;
+    }
+    function switchTab(idx){
+        if(!viewIssue()) {
+            state.idx=idx;
+            if(state.page==='proof')$('#firstCol').value=String(idx);
+            header();
+            message('已选「'+columns[idx].name+'」，请先定刊。');return;
+        }
+        savePosition();
+        state.stack=[];state.idx=idx;state.page='feed';
+        state.record.idx=idx;void storeRecord();
+        message();render();revealTab();
+        if(!selected())return refresh();
+    }
+    function goDesk(update=false){
+        state.stack=[];go('desk',false);return update?updateBooks():scan(false);
+    }
+    async function dispatch(a,i,button){
+        if(a==='min'){minimize();return;}
+        if(a==='cancel'){job?.abort.abort();return;}
+        if(job||!state)return;
+        if(a!=='dismiss')message();
+        switch(a){
+            case 'dismiss':message();break;
+            case 'rename':if(state.page!=='rename')push('rename');break;
+            case 'issue':
+                if(viewIssue()){if(state.page==='edition')back();else push('edition');}
+                else if(state.page!=='proof'&&state.page!=='desk')return goDesk();
+                break;
+            case 'settings':
+                if(state.page==='settings')back();else push('settings');break;
+            case 'resetName':$('#title').value='环世界';break;
+            case 'saveName':{
+                state.record.title=val('title')||'环世界';
+                if(viewIssue())viewIssue().title=state.record.title;
+                await storeRecord();
+                if(state.page==='rename')back();else render();break;
+            }
+            case 'back':back();break;
+            case 'home':state.stack=[];go('feed');break;
+            case 'top':pane.scrollTop=0;break;
+            case 'new':return goDesk();
+            case 'updateDesk':return goDesk(true);
+            case 'save':return settingsDone();
+            case 'models':return loadModelList();
+            case 'manage':modelList=null;changeMode();return manageKey();
+            case 'forget':remember(val('url'),'');$('#key').value='';modelList=null;changeMode();message('已清除本页该地址的密钥。');break;
+            case 'resetFloat':cfg.pos=null;sync();placeFloat();message('浮标已复位。');break;
+            case 'test':{
+                const now=configFromUI();
+                return task(async({signal,note})=>{
+                    note('测试连接，不含本期资料…');
+                    await makeClient(context(),now,signal)('Reply briefly.','请只回答「好」。',128,true);
+                    return '已连接。点「保存设置」后生效。';
+                });
+            }
+            case 'clear':
+                if(button.dataset.confirm!=='yes'){button.dataset.confirm='yes';button.textContent='再次点击，删除本聊天的刊物';return;}
+                state.record={title:state.record.title};state.positions={};state.flipped.clear();state.cache=null;
+                if(state.shelf.pinned){delete state.shelf.pinned;await saveShelf(state);}
+                await storeRecord();return goDesk();
+            case 'clearBooks':{
+                if(button.dataset.confirm!=='yes'){button.dataset.confirm='yes';button.textContent='再次点击，清除缓存和整理进度';return;}
+                const owner=state;
+                owner.shelf={};owner.sources=null;owner.cache=null;owner.review=null;owner.draft=null;
+                owner.temporary=false;owner.scan++;
+                if(owner.record.issue)delete owner.record.issue.digest;
+                const [,deleted]=await Promise.all([storeRecord(),putIssue(owner.shelfKey,null)]);
+                if(owner!==state)return;
+                await goDesk();
+                if(owner===state)message(deleted?'已清除世界书缓存。刊物仍可阅读。':'浏览器未能清除缓存，请检查存储权限。',!deleted);
+                break;
+            }
+            case 'reload':return updateBooks();
+            case 'entries':showEntries(i);break;
+            case 'addBook':{
+                const book=val('more');if(!book)return;
+                return updateBooks(book);
+            }
+            case 'plan':return plan();
+            case 'issueStart':return startEdition();
+            case 'tab':return switchTab(i);
+            case 'refresh':return refresh();
+            case 'flip':return flip(i);
+            case 'people':
+                state.item=i;go('people',false);
+                if(!selected()[i].versions)return reroll();break;
+            case 'returnFeed':go('feed');break;
+            case 'reroll':return reroll();
+            case 'older':case 'newer':{
+                const row=selected()[state.item];
+                row.cursor+=a==='older'?-1:1;render(false);await storeRecord();break;
+            }
+        }
+    }
+    async function changeChat(force=false){
+        const key=chatKey(context());
+        if(current===key&&state&&!force)return;
+        const run=++epoch;
+        job?.abort.abort();job=null;busy(false);message();
+        current=key;state=null;fold=null;
+        $('header').innerHTML=act('min',icon('close',22),'close','aria-label="缩小"');
+        $('.bar').innerHTML='';$('footer').hidden=true;pane.innerHTML='<div class="blank">打开本地刊物…</div>';
+        if(dialog.hidden) return;
+        const shelfKey=key?'books.v1/'+dataKey(key):'';
+        const [record,local]=key?await Promise.all([getIssue(dataKey(key)),getIssue(shelfKey)]):[];
+        const rec=record||{title:'环世界'},shelf=local?.src?.list?local:{};
+        if(run!==epoch)return;
+        state={record:rec,idx:rec.idx??0,item:0,page:rec.issue?'feed':'desk',stack:[],positions:{},
+            flipped:new Set(),manual:shelf.manual||rec.manual||[],shelfKey,shelf,sources:shelf.src||null,
+            choice:new Set(shelf.chosen||[]),omitted:new Set(shelf.omitted||[]),scan:0,cache:null};
+        render(false);revealTab();
+        if(!rec.issue)await scan();
+    }
+    // A mobile keyboard can both shrink and pan the visual viewport without
+    // changing innerHeight. Keep the header and rail fixed inside that rectangle.
+    function visibleArea(){
+        const vv=window.visualViewport;
+        const w=vv?.width||window.innerWidth,h=vv?.height||window.innerHeight;
+        const x=vv?.offsetLeft||0,y=vv?.offsetTop||0;
+        return {x,y,w,h};
+    }
+    function position(el,x,y,w,h){
+        const css=el.style;
+        css.left=x+'px';css.top=y+'px';
+        css.width=w+'px';css.height=h+'px';
+        // Some themes transform or zoom a containing block. Correct its actual
+        // offset on browsers without a top layer, also for the floating button.
+        const r=el.getBoundingClientRect();
+        if(!r.width||!r.height)return;
+        const sx=r.width/w,sy=r.height/h;
+        if(Math.abs(r.left-x)>.5)css.left=(x+(x-r.left)/sx)+'px';
+        if(Math.abs(r.top-y)>.5)css.top=(y+(y-r.top)/sy)+'px';
+        if(Math.abs(r.width-w)>.5)css.width=(w/sx)+'px';
+        if(Math.abs(r.height-h)>.5)css.height=(h/sy)+'px';
+    }
+    function placeFloat(){
+        if(float.hidden)return;
+        const {x,y,w,h}=visibleArea();
+        const unit=v=>Math.min(1,Math.max(0,v));
+        float.style.right='auto';float.style.bottom='auto';
+        position(float,x+5+unit(cfg.pos?.[0]??.989)*Math.max(1,w-54),
+            y+5+unit(cfg.pos?.[1]??.68)*Math.max(1,h-54),44,44);
+    }
+    let keyboard=null;
+    function keepInPane(el){
+        if(!el||!pane.contains(el))return;
+        const view=pane.getBoundingClientRect(),box=el.getBoundingClientRect();
+        if(!box.height||!view.height)return;
+        let bottom=box.bottom;
+        if(el.id==='modelSearch'&&view.height>108)bottom=$('#modelSelect').getBoundingClientRect().bottom;
+        const pad=Math.max(0,Math.min(12,(view.height-(bottom-box.top))/2));
+        if(bottom>view.bottom-pad)pane.scrollTop+=bottom-view.bottom+pad;
+        else if(box.top<view.top+pad)pane.scrollTop-=view.top+pad-box.top;
+    }
+    function fitPanel(reveal=false){
+        if(dialog.hidden){placeFloat();return;}
+        const {x,y,w,h}=visibleArea();
+        const gap=h<450?4:w<=540?8:Math.min(28,h*.035);
+        const width=Math.max(1,Math.min(w-(w<=540?14:24),635));
+        const height=Math.max(1,Math.min(h-2*gap,960));
+        dialog.classList.toggle('short',height<500);
+        dialog.classList.toggle('tiny',height<295);
+        position(dialog,x+(w-width)/2,y+(h-height)/2,width,height);
+        // Undo only the temporary scroll made for a keyboard on this form.
+        if(keyboard&&(!keyboard.el.isConnected||Math.abs(keyboard.w-w)>50))keyboard=null;
+        if(keyboard){
+            if(h<keyboard.h-72)keyboard.shrank=true;
+            else if(keyboard.shrank&&h>=keyboard.h-36){
+                pane.scrollTop=keyboard.top;
+                keyboard=null;
+            }
+        }
+        const field=root.activeElement;
+        if(reveal&&field?.matches('input,textarea,select'))keepInPane(field);
+    }
+    let frame=0,adjustField=false,settle=[];
+    function queueFit(reveal=false){
+        adjustField=adjustField||reveal;
+        if(frame)return;
+        const update=()=>{frame=0;fitPanel(adjustField);adjustField=false;};
+        frame=window.requestAnimationFrame?window.requestAnimationFrame(update):setTimeout(update,16);
+    }
+    function settleLayout(){
+        queueFit(true);
+        settle.forEach(clearTimeout);
+        settle=[100,340,650].map(ms=>setTimeout(()=>queueFit(true),ms));
+    }
+    const resize=()=>queueFit(true),pan=()=>queueFit(false);
+    window.visualViewport?.addEventListener('resize',resize,{passive:true});
+    window.visualViewport?.addEventListener('scroll',pan,{passive:true});
+    window.addEventListener('resize',resize,{passive:true});
+    window.addEventListener('scroll',pan,{passive:true});
+    window.addEventListener('orientationchange',settleLayout);
+    window.addEventListener('pageshow',settleLayout);
+    dialog.addEventListener('focusin',e=>{
+        if(!e.target.matches('input,select,textarea'))return;
+        if(!keyboard?.shrank&&e.target.matches('input:not([type=checkbox]),textarea')){
+            const {w,h}=visibleArea();
+            keyboard={el:e.target,w,h,top:pane.scrollTop,shrank:false};
+        }
+        settleLayout();
+    });
+    dialog.addEventListener('focusout',e=>{if(e.target.matches('input,select,textarea'))settleLayout();});
+    $('link[rel="stylesheet"]').addEventListener('load',settleLayout);
+    let drag=null,bypass=0;
+    float.addEventListener('pointerdown',e=>{
+        if(e.button!==0||!e.isPrimary)return;
+        bypass=0;
+        const r=float.getBoundingClientRect();
+        drag={id:e.pointerId,x:e.clientX,y:e.clientY,l:r.left,t:r.top,moved:false};
+        float.setPointerCapture(e.pointerId);
+    });
+    float.addEventListener('pointermove',e=>{
+        if(!drag||e.pointerId!==drag.id)return;
+        const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+        if(!drag.moved&&Math.hypot(dx,dy)<6)return;
+        drag.moved=true;
+        const {x,y,w,h}=visibleArea();
+        cfg.pos=[(drag.l+dx-x-5)/Math.max(1,w-54),(drag.t+dy-y-5)/Math.max(1,h-54)].map(v=>Math.min(1,Math.max(0,v)));
+        placeFloat();
+    });
+    const dragEnd=e=>{
+        if(!drag||drag.id!==e.pointerId)return;
+        if(drag.moved){bypass=performance.now()+480;sync();}
+        drag=null;
+    };
+    float.addEventListener('pointerup',dragEnd);
+    float.addEventListener('pointercancel',dragEnd);
+    float.addEventListener('lostpointercapture',dragEnd);
+    float.addEventListener('click',e=>{if(e.detail===0||performance.now()>bypass)open();});
+    function minimize(){
+        if(!dialog.hidden) {
+            fold={y:keyboard?.shrank&&keyboard.el.isConnected?keyboard.top:pane.scrollTop,nav:nav.scrollTop,s:state};
+            keyboard=null;
+            root.activeElement?.blur();
+            if(dialog.hasAttribute('popover')&&dialog.matches(':popover-open'))dialog.hidePopover();
+            dialog.hidden=true;
+        }
+        float.hidden=!cfg.showFloat;
+        placeFloat();
+    }
+    function open(showSettings=false){
+        float.hidden=true;
+        float.classList.remove('unread');
+        const keep=fold&&state&&fold.s===state;
+        const oldScroll=keep?fold.y:pane.scrollTop,oldNav=keep?fold.nav:nav.scrollTop;
+        fold=null;
+        if(dialog.hidden){
+            dialog.hidden=false;
+            if(dialog.hasAttribute('popover')){
+                try{dialog.showPopover();}catch{dialog.removeAttribute('popover');}
+            }
+        }
+        fitPanel();settleLayout();
+        dialog.focus({preventScroll:true});
+        pane.scrollTop=oldScroll;nav.scrollTop=oldNav;
+        const needSettings=showSettings===true;
+        const ready=()=>{
+            if(!state||job)return;
+            if(needSettings&&state.page!=='settings')push('settings');
+            else if(state.page==='desk'){savePosition();render();}
+            else void checkDate();
+        };
+        if(!state||current!==chatKey(context()))changeChat().then(ready).catch(e=>message(e.message,true));
+        else ready();
+    }
+    dialog.addEventListener('click',e=>{
+        if(e.target===dialog){
+            const r=dialog.getBoundingClientRect();
+            if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)minimize();
+            return;
+        }
+        const b=e.target.closest('button[data-do]');
+        if(!b||b.disabled)return;
+        e.preventDefault();e.stopPropagation();
+        dispatch(b.dataset.do,Number(b.dataset.i),b).catch(err=>message(err.message,true));
+    });
+    dialog.addEventListener('keydown',e=>{
+        e.stopPropagation();
+        if(e.key==='Escape'&&!e.isComposing){e.preventDefault();minimize();return;}
+        if(e.key==='Enter'&&e.target.id==='title'&&!e.isComposing){e.preventDefault();root.querySelector('[data-do="saveName"]').click();}
+    });
+    dialog.addEventListener('change',e=>{
+        const t=e.target;
+        if(t.id==='mode'){modelList=null;changeMode();message();}
+        if(t.id==='modelSelect'&&t.value){
+            $('#model').value=t.value;
+            $('#modelSearch').value='';
+            drawModels();message();
+        }
+        if(t.dataset.src!==undefined){
+            const b=state.sources.list[Number(t.dataset.src)];
+            if(t.checked)state.choice.add(b.id);else state.choice.delete(b.id);
+            sourceCount();
+        }
+        if(t.dataset.entry!==undefined){
+            const b=state.sources.list[Number(t.dataset.entry)],key=JSON.stringify([b.id,Number(t.dataset.pos)]);
+            if(t.checked)state.omitted.delete(key);else state.omitted.add(key);
+            sourceCount();
+        }
+    });
+    dialog.addEventListener('input',e=>{
+        if(e.target.id==='url'||e.target.id==='key'){
+            modelList=null;message();
+            if(e.target.id==='url'){
+                if(val('modelSelect')&&val('modelSelect')===val('model'))$('#model').value='';
+                $('#key').value='';changeMode();
+            }else drawModels();
+        }
+        if(e.target.id==='modelSearch')drawModels();
+        if(e.target.id==='model'){
+            const el=$('#modelSelect');
+            el.value=val('model');
+            if(el.selectedIndex<0)el.value='';
+            message();
+        }
+    });
+    placeFloat();float.hidden=!cfg.showFloat;
+    const evt=ctx.eventTypes||ctx.event_types;
+    if(evt?.CHAT_CHANGED)ctx.eventSource?.on(evt.CHAT_CHANGED,()=>{
+        if(current!==chatKey(context()))changeChat(true).catch(e=>message(e.message,true));
+    });
+    const label='环世界 · 社会讯息';
+    function addButton(parent,id,style,fn=open,title=label){
+        if(!parent||document.getElementById(id))return;
+        const btn=document.createElement('div');btn.id=id;btn.className=style;
+        btn.setAttribute('role','button');btn.tabIndex=0;
+        btn.innerHTML='<i class="fa-solid fa-newspaper"></i> <span>'+title+'</span>';
+        btn.addEventListener('click',fn);
+        btn.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();fn();}});
+        parent.appendChild(btn);
+    }
+    if(ctx.actions?.register) ctx.actions.register('huanshijie:open',{place:'wand',label,icon:'fa-newspaper',run:open});
+    else addButton(document.querySelector('#extensionsMenu'),'hsj-open','list-group-item flex-container flexGap5 interactable');
+    addButton(document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings'),'hsj-open-prefs','menu_button menu_button_icon interactable',()=>open(true),'环世界 · API 设置');
+}
+{
+    const c=context(),ready=c?.eventTypes?.APP_READY??c?.event_types?.APP_READY;
+    if(c?.eventSource&&ready)c.eventSource.on(ready,launch);
+    if(document.readyState!=='loading'&&c?.extensionSettings)launch();
+    else document.addEventListener('DOMContentLoaded',()=>{if(context()?.extensionSettings)launch();},{once:true});
+}

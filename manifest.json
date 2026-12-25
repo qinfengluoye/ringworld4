@@ -1,0 +1,10 @@
+{
+  "display_name": "环世界 · 社会讯息",
+  "loading_order": 57,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "author": "ChatGPT",
+  "version": "1.4.0",
+  "description": "按剧情时间阅读本地讯息、暗面和人物可能性。独立连接，按聊天存刊。"
+}
