@@ -1,7 +1,7 @@
 // Custom OpenAI-compatible endpoint + SillyTavern connection profiles.
 // For direct requests a credential is held in memory only for the exact URL.
 const transient=new Map();
-export const defaults={mode:'direct',url:'',model:'',profile:'',depth:12,budget:12000,tokens:6144,timeout:180,temperature:'0.86',size:16,showFloat:true,skin:'original'};
+export const defaults={mode:'direct',url:'',model:'',profile:'',depth:12,budget:12000,tokens:6144,timeout:180,temperature:'0.86',size:16,grayFonts:false,showFloat:true,skin:'original'};
 export function endpoint(val) {
     let u;
     try { u=new URL(val.trim()); } catch {throw new Error('请输入完整接口地址，含 https:// 或 http://。');}
@@ -16,6 +16,7 @@ export function remember(url,value){
     if(value) transient.set(k,value.trim());
     else transient.delete(k);
 }
+export function forgetKeys(){transient.clear();}
 export function hasKey(url){try{return transient.has(endpoint(url));} catch {return false;}}
 export const profiles=c=>c?.ConnectionManagerRequestService?.sendRequest ? (c.extensionSettings?.connectionManager?.profiles||[]).filter(p=>p.id&&p.name) : [];
 function validateAddress(c,cfg){

@@ -5,6 +5,6 @@
   "optional": [],
   "js": "index.js",
   "author": "ChatGPT",
-  "version": "1.8.1",
+  "version": "1.8.3",
   "description": "提供 17 款可切换皮肤，按剧情时间、渠道与语气采写 14 栏讯息，翻阅暗面，推演事态、暗流、幽默、情感、后续与人物。可选千千结只读辅助。"
 }

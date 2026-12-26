@@ -233,14 +233,19 @@ export async function getIssue(key) {
         });
     }catch { return null; }
 }
-export async function putIssue(key,value) {
+// When the full publication is saved, its current column replaces the
+// lightweight reading position in the very same transaction.
+export async function putIssue(key,value,removeKey) {
     memory.set(key,value);
+    if(removeKey)memory.set(removeKey,null);
     try {
         const base=await ready();
         await new Promise((ok,fail)=>{
             const tx=base.transaction('issues','readwrite');
-            if(value) tx.objectStore('issues').put(value,key);
-            else tx.objectStore('issues').delete(key);
+            const store=tx.objectStore('issues');
+            if(value) store.put(value,key);
+            else store.delete(key);
+            if(removeKey)store.delete(removeKey);
             tx.oncomplete=ok;
             tx.onabort=tx.onerror=()=>fail(tx.error);
         });

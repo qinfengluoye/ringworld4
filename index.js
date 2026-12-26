@@ -1,8 +1,8 @@
-import {context,chatKey,readSources,linkSources,material,recent,candidates,fingerprint,getIssue,putIssue,uid} from './sources.js?v=1.8.1';
-import {makeClient,defaults,profiles,remember,hasKey,endpoint,validateConfig,readModels} from './client.js?v=1.8.1';
-import {columns,themes,prepareBooks,bookInfo,planIssue,rawBooks,makeColumn,peopleFor,presets,voices,voiceOf,lens,scenario,branchFor,levels,directionsByLayer,chooseLayer,deriveEvent,articleFocus} from './press.js?v=1.8.1';
-import {openKnots,topicKnots} from './knots.js?v=1.8.1';
-import {icon,landscape,rail,railInlay} from './art.js?v=1.8.1';
+import {context,chatKey,readSources,linkSources,material,recent,candidates,fingerprint,getIssue,putIssue,uid} from './sources.js?v=1.8.3';
+import {makeClient,defaults,profiles,remember,hasKey,forgetKeys,endpoint,validateConfig,readModels} from './client.js?v=1.8.3';
+import {columns,themes,prepareBooks,bookInfo,planIssue,rawBooks,makeColumn,peopleFor,presets,voices,voiceOf,lens,scenario,branchFor,levels,directionsByLayer,chooseLayer,deriveEvent,articleFocus} from './press.js?v=1.8.3';
+import {openKnots,topicKnots} from './knots.js?v=1.8.3';
+import {icon,landscape,rail} from './art.js?v=1.8.3';
 
 const NS='huanshijie_press';
 // UI-only keys, independent of the model's per-issue theme. Order mirrors the art sheets.
@@ -35,8 +35,8 @@ function launch() {
     const root=host.attachShadow({mode:'open'});
     const $=s=>root.querySelector(s);
     const cssURL=new URL('./style.css',import.meta.url);
-    cssURL.searchParams.set('v','1.8.1');
-    const skinURL=new URL('./skins.css?v=1.8.1',import.meta.url);
+    cssURL.searchParams.set('v','1.8.3');
+    const skinURL=new URL('./skins.css?v=1.8.3',import.meta.url);
     const style=`<link rel="stylesheet" href="${esc(cssURL.href)}"><link rel="stylesheet" href="${esc(skinURL.href)}">`;
     root.innerHTML=style+`<button type="button" class="float" aria-label="展开环世界，按住可拖动" title="打开环世界 · 按住拖动"><span class="float-face">${icon('paper',20)}</span></button>
     <section class="panel" role="dialog" aria-label="环世界社会讯息" tabindex="-1" hidden><aside><nav aria-label="栏目">${columns.map((c,i)=>
@@ -51,33 +51,31 @@ function launch() {
     if(typeof dialog.showPopover==='function')dialog.setAttribute('popover','manual');
     const tabs=[...root.querySelectorAll('.tab')];
     const val=id=>$('#'+id)?.value?.trim()||'';
-    const setSize=()=>host.style.setProperty('--base',cfg.size+'px');
-    setSize();
+    function applyReadingSettings(){
+        host.style.setProperty('--base',cfg.size+'px');
+        dialog.classList.toggle('gray-fonts',cfg.grayFonts===true);
+    }
+    applyReadingSettings();
     let current=null,epoch=0,job=null,fold=null,state=null,noticeTimer;
     const viewIssue=()=>state.record.issue;
     const selected=()=>viewIssue()?.sections?.[state.idx];
     const pageKey=()=>[state.page,state.idx,['people','event'].includes(state.page)?state.item:0].join('/');
     const savePosition=()=>{if(state)state.positions[pageKey()]=pane.scrollTop;};
     const dataKey=key=>cfg.space+'/'+(key||'unbound');
+    const positionKey=key=>'column.v1/'+dataKey(key);
+    async function rememberColumn(){
+        if(!current)return;
+        const s=state;
+        if(!await putIssue(positionKey(current),{idx:s.idx})&&s===state)
+            message('无法保存阅读位置。当前页面仍可阅读。',true);
+    }
     async function storeRecord(){
         if(!state||!current)return;
         const s=state;
-        if(!await putIssue(dataKey(current),s.record)&&s===state) message('浏览器未能持久保存本期，当前页面仍可阅读。',true);
+        if(!await putIssue(dataKey(current),s.record,positionKey(current))&&s===state) message('浏览器未能持久保存本期，当前页面仍可阅读。',true);
     }
     // This overlay never replaces the underlying form, article, or current reading position.
     const chooser=$('#skins'),chooseButton=$('.skin-toggle');
-    const inlay=document.createElement('i');
-    inlay.className='rail-inlay';
-    inlay.setAttribute('aria-hidden','true');
-    function markColumn(){
-        const key=dialog.dataset.skin,tab=nav.querySelector('.tab[aria-current=true]');
-        if(!key||!tab){inlay.remove();return;}
-        if(inlay.dataset.theme!==key){
-            inlay.innerHTML=railInlay(key);
-            inlay.dataset.theme=key;
-        }
-        if(inlay.parentNode!==tab)tab.append(inlay);
-    }
     const validSkin=key=>typeof key==='string'&&Object.prototype.hasOwnProperty.call(skins,key);
     const activeSkin=()=>validSkin(cfg.skin)?cfg.skin:'original';
     const artwork=new Set();
@@ -89,7 +87,7 @@ function launch() {
             const img=new window.Image();
             img.onload=()=>dialog.classList.add('has-'+name);
             img.onerror=()=>artwork.delete(name);
-            img.src=new URL('./'+name+'.webp?v=1.8.1',import.meta.url).href;
+            img.src=new URL('./'+name+'.webp?v=1.8.3',import.meta.url).href;
         }
     }
     function paint(){
@@ -101,7 +99,6 @@ function launch() {
             dialog.dataset.skin=float.dataset.skin=key;
             if(!dialog.hidden)loadArt('turn','marks','rules');
         }
-        markColumn();
         chooseButton.title='更换皮肤 · '+skins[key];
     }
     const skinLink=root.querySelectorAll('link[rel=stylesheet]')[1];
@@ -201,18 +198,31 @@ function launch() {
             }
         }
     }
+    let headerKey,activeButton,dateTimer;
     function header(){
         const issue=viewIssue(),d=state.page==='proof'?state.draft:issue;
-        $('header').innerHTML=landscape(d?.theme||'river')+`<div class="heading">
-            ${act('rename',icon('paper',23)+icon('cube',25)+'<span>'+esc(state.record.title)+'</span>',state.record.title==='环世界'?'brand imprint':'brand','title="点击更改刊名"')}
-            ${act('min',icon('close',23),'close','aria-label="缩成半透明浮标" title="缩小"')}</div>
-            ${act('issue','<span>'+esc(d?.time||'从聊天楼层确定时间')+'</span>'+icon('down',15),(d?.time?.length>12?'date long':'date'),'title="查看刊期或跟随最新楼层"')}`;
-        tabs.forEach((tab,i)=>tab.setAttribute('aria-current',String(state.idx===i&&state.page!=='settings')));
-        markColumn();
-        $('.gear').setAttribute('aria-current',String(state.page==='settings'));
+        const nextKey=JSON.stringify([state.record.title,d?.theme,d?.time]);
+        if(headerKey!==nextKey){
+            headerKey=nextKey;
+            $('header').innerHTML=landscape(d?.theme||'river')+`<div class="heading">
+                ${act('rename',icon('paper',23)+icon('cube',25)+'<span>'+esc(state.record.title)+'</span>',state.record.title==='环世界'?'brand imprint':'brand','title="点击更改刊名"')}
+                ${act('min',icon('close',23),'close','aria-label="缩成半透明浮标" title="缩小"')}</div>
+                ${act('issue','<span>'+esc(d?.time||'从聊天楼层确定时间')+'</span>'+icon('down',15),(d?.time?.length>12?'date long':'date'),'title="查看刊期或跟随最新楼层"')}`;
+        }
+        const button=state.page==='settings'?$('.gear'):tabs[state.idx];
+        if(activeButton!==button){
+            activeButton?.setAttribute('aria-current','false');
+            button.setAttribute('aria-current','true');
+            activeButton=button;
+        }
+    }
+    // Recheck the latest floors once rapid navigation has settled.
+    function queueDate(){
+        clearTimeout(dateTimer);
+        if(viewIssue()?.chatMark&&viewIssue().depth)dateTimer=setTimeout(checkDate,90);
     }
     async function checkDate(){
-        if(!state||job||state.page!=='feed')return;
+        if(dialog.hidden||!state||job||state.page!=='feed')return;
         const owner=state,issue=state.record.issue;
         if(!issue?.chatMark||!issue.depth)return;
         const stamp=await fingerprint(recent(context(),issue.depth));
@@ -244,7 +254,7 @@ function launch() {
         }
         pane.scrollTop=keep?(state.positions[pageKey()]||0):0;
         if(dialog.hidden&&fold)fold.y=keep?(state.positions[pageKey()]||0):0;
-        if(state.page==='feed')void checkDate();
+        if(state.page==='feed')queueDate();
         if(job)busy(true);
     }
     function go(page,keep=true){
@@ -263,22 +273,60 @@ function launch() {
         ${act('saveName','保存刊名','primary wide')}${act('resetName','恢复「环世界」','link wide')}</div>`;
     }
     let modelList=null;
+    const hasConnection=()=>cfg.mode==='profile'?!!cfg.profile:
+        ['direct','managed'].includes(cfg.mode)&&!!(cfg.url||cfg.model);
+    // Keep the settings form separate from the connection used for publication.
+    // Only the explicit load action may copy saved fields into this form.
+    function resetConnectionForm(){
+        modelList=null;
+        for(const id of ['url','model','key','profile','modelSearch'])$('#'+id).value='';
+        changeMode();
+    }
+    function loadConnection(){
+        if(!hasConnection()||cfg.mode!==val('mode'))return;
+        resetConnectionForm();
+        if(cfg.mode==='profile'){
+            $('#profile').value=cfg.profile;
+            if(!val('profile'))throw new Error('此酒馆预设已不可用，请重新选择。');
+        }else{
+            $('#url').value=cfg.url||'';
+            $('#model').value=cfg.model||'';
+        }
+        changeMode();
+    }
+    function clearConnection(button){
+        if(!button.dataset.confirm){
+            button.dataset.confirm='yes';
+            button.textContent='确认清除';
+            message('再点一次清除环世界保存的连接和本页直连密钥。酒馆预设和托管密钥会保留。');
+            return;
+        }
+        forgetKeys();
+        Object.assign(cfg,{mode:'direct',url:'',model:'',profile:''});
+        sync();
+        $('#mode').value='direct';
+        resetConnectionForm();
+        message('已清除环世界的连接设置。');
+    }
     function settings(){
-        bar('API 设置','<span class="release">v1.8.1</span>','back');
+        bar('API 设置','<span class="release">v1.8.3</span>','back');
         const c=context(), modes={direct:'自定义 API · 浏览器直连'};
         if(c.providerRequests?.send&&c.providerRequests?.createKeyButton&&c.providerRequests?.hasKey)modes.managed='自定义 API · 酒馆托管';
         if(typeof c.generateRaw==='function')modes.current='跟随酒馆当前连接';
         if(profiles(c).length)modes.profile='读取酒馆连接预设';
-        let currentModel='';
-        try{if(c.mainApi==='openai')currentModel=c.getChatCompletionModel?.()||'';}catch{}
+        modelList=null;
         $('footer').innerHTML=`<div class="buttons">${act('test','测试连接','secondary')}${act('save','保存设置','primary')}</div>`;
-        const modelOpts=profiles(c).map(p=>`<option value="${esc(p.id)}"${sel(cfg.profile,p.id)}>${esc(p.name)}${p.model?' · '+esc(p.model):''}</option>`).join('');
+        const modelOpts=profiles(c).map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
         pane.innerHTML=`<div class="section settings">
             ${dropdown('mode','连接模式',options(modes,cfg.mode))}
+            <div id="savedConnection" hidden>
+                <p class="note">生成时沿用已存连接。留空保存只改其他设置。</p>
+                <div class="saved-actions">${act('loadConnection','载入已存连接','link')}${act('clearConnection','清除连接','link')}</div>
+            </div>
             <div id="connection">${dropdown('profile','使用已保存的连接','<option value="">选择预设</option>'+modelOpts)}
                 ${hint('使用该预设的地址、密钥和模型。更换模型请切换预设。')}</div>
-            <div id="current">${hint((currentModel?'当前模型为 '+currentModel+'。':'')+'将使用酒馆发消息时选用的连接、模型和生成参数。')}</div>
-            <div id="custom">${field('url','接口地址',cfg.url,'type="url" autocapitalize="off" spellcheck="false" autocomplete="off" placeholder="https://服务地址/v1"')}
+            <div id="current">${hint('将使用酒馆发消息时选用的连接、模型和生成参数。')}</div>
+            <div id="custom">${field('url','接口地址','','type="url" autocapitalize="off" spellcheck="false" autocomplete="off"')}
                 <div id="direct">
                     <div class="form-row"><label for="key">API 密钥</label>${act('forget','清除本页密钥','link')}</div>
                     <input id="key" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="仅本页有效，无密钥可留空">
@@ -288,7 +336,7 @@ function launch() {
                     ${act('models',icon('refresh',16)+'读取模型','secondary read-btn')}</div>
                 <input type="search" id="modelSearch" aria-label="搜索模型" placeholder="输入关键词筛选模型" autocomplete="off" autocapitalize="off" spellcheck="false" hidden>
                 <select id="modelSelect" disabled></select>
-                ${field('model','模型 ID（可手填）',cfg.model,'autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="选择后自动填入，也可直接输入"')}
+                ${field('model','模型 ID（可手填）','','autocomplete="off" autocapitalize="off" spellcheck="false"')}
             </div>
             ${hint('测试只发一句问候。定刊时才提交所选设定和楼层。')}
             <div id="addrNote" class="note"></div>
@@ -302,6 +350,8 @@ function launch() {
             </details>
             <details><summary>手机阅读与浮标</summary>
             ${dropdown('size','正文字号',options({'14':'小 · 14','15':'偏小 · 15','16':'标准 · 16','17':'中 · 17','18':'大 · 18','20':'特大 · 20'},String(cfg.size)))}
+            <label class="check"><input type="checkbox" id="grayFonts"${tick(cfg.grayFonts===true)}>统一用「灰白冷淡」字体</label>
+            ${hint('默认只在缺字或缺字体时回退。勾选后，所有皮肤都用这套字体，配色和报头插画保持原样。')}
             <label class="check"><input type="checkbox" id="showFloat"${tick(cfg.showFloat)}>缩小时显示半透明浮标</label>
             ${act('resetFloat','重置浮标位置','link')}${hint('按住浮标可拖动。隐藏后可从输入栏旁的魔杖菜单重新打开。')}</details>
             ${state.record.issue?'<hr class="line">'+act('clear','清除这份刊物','link wide'):''}
@@ -310,6 +360,9 @@ function launch() {
     }
     function changeMode(){
         const mode=val('mode');
+        $('#savedConnection').hidden=!hasConnection()||mode!==cfg.mode;
+        const clear=$('[data-do="clearConnection"]');
+        delete clear.dataset.confirm;clear.textContent='清除连接';
         $('#direct').hidden=mode!=='direct';$('#managed').hidden=mode!=='managed';
         $('#custom').hidden=$('#addrNote').hidden=!['direct','managed'].includes(mode);
         $('#connection').hidden=mode!=='profile';$('#current').hidden=mode!=='current';
@@ -337,8 +390,9 @@ function launch() {
         if(!rows.length)delete el.dataset.hsjBusy;
     }
     function customConfig(){
-        const custom={mode:val('mode'),url:val('url'),model:val('model')};
-        if(!['direct','managed'].includes(custom.mode))return {mode:custom.mode};
+        const mode=val('mode');
+        if(!['direct','managed'].includes(mode))return {mode,url:'',model:'',profile:mode==='profile'?val('profile'):''};
+        const custom={mode,url:val('url'),model:val('model'),profile:''};
         if(custom.url||val('key'))endpoint(custom.url);
         if(custom.mode==='direct'&&val('key')){
             remember(custom.url,val('key'));
@@ -349,13 +403,14 @@ function launch() {
     async function loadModelList(){
         const custom=customConfig();
         const listControl=$('#modelSelect');
+        if(val('modelSelect'))$('#model').value='';
+        modelList=null;drawModels();
         await task(async({signal,note,check})=>{
             note('正在读取可用模型…');
             const ids=await readModels(context(),custom,signal);
             check();
             modelList={mode:custom.mode,url:custom.url,ids};
             $('#modelSearch').value='';
-            if(ids.length===1&&!val('model'))$('#model').value=ids[0];
             drawModels();
             if(val('model')&&!ids.includes(val('model')))return '读到 '+ids.length+' 个模型。已填 ID 不在列表中，可重新选择或直接测试。';
             return '已读取 '+ids.length+' 个模型'+(val('model')?'，可测试连接。':'，请下拉选择。');
@@ -366,9 +421,14 @@ function launch() {
             keepInPane(listControl.disabled?$('#model'):listControl);
         }
     }
-    function configFromUI(){
-        const result={...cfg,...customConfig(),profile:val('profile'),
-            size:Number(val('size')),showFloat:$('#showFloat').checked};
+    function configFromUI(saving=false){
+        const form=customConfig();
+        // A blank form can save reading preferences. Tests and model lookups
+        // must always use an explicitly entered or loaded connection.
+        const keep=saving&&cfg.mode===form.mode&&hasConnection()&&!form.url&&!form.model&&!form.profile;
+        const result={...cfg,...(keep?{}:form),size:Number(val('size')),grayFonts:$('#grayFonts').checked,showFloat:$('#showFloat').checked};
+        if(saving&&!keep&&form.mode==='profile'&&!form.profile)throw new Error('请先选择连接预设。');
+        if(saving&&!keep&&!!form.url!==!!form.model)throw new Error('请填写完整的接口地址和模型 ID。');
         for(const k of ['depth','tokens','budget','timeout','temp']){
             if(result.mode==='current'&&(k==='tokens'||k==='temp'))continue;
             const el=$('#'+k);
@@ -379,7 +439,10 @@ function launch() {
         return result;
     }
     function settingsDone(){
-        cfg=configFromUI();sync();setSize();placeFloat();
+        const next=configFromUI(true);
+        if(cfg.mode==='direct'&&cfg.url&&hasKey(cfg.url)&&
+           (next.mode!=='direct'||!next.url||endpoint(next.url)!==endpoint(cfg.url)))remember(cfg.url,'');
+        cfg=next;sync();applyReadingSettings();placeFloat();
         back();
         message('已保存。'+(cfg.mode==='direct'?'直连密钥仅在本页有效。':''));
     }
@@ -765,20 +828,41 @@ function launch() {
         });
     }
     const tones=['','sand','blue','lilac'];
-    function newsHTML(a,i,dark) {
-        const kind=dark?a.kind:a.tag,worked=!!a.paths||!!a.endings?.length;
-        return `<div class="meta"><span><b>${String(i+1).padStart(2,'0')}</b>${esc(dark?a.where+' · 暗面':a.when+' · '+a.where)}</span>
-            ${act('flip',icon('flip',20)+(dark?'明面':'暗面'),'flip',`data-i="${i}" aria-pressed="${dark}"`)}</div>
-            <h3>${esc(a.title)}</h3>
-            ${dark?'<div class="by">'+icon('quote',16)+'<span>'+esc(a.by)+'</span></div>':''}
-            ${!dark&&a.intro?'<p class="lede">'+esc(a.intro)+'</p>':''}
-            <p class="copy">${esc(dark?a.back:a.text)}</p>
-            ${!dark&&a.seed?'<div class="seed"><b>取材</b>'+esc(a.seed)+'</div>':''}
-            ${dark&&a.aside?'<div class="seed"><b>追问</b>'+esc(a.aside)+'</div>':''}
-            ${projectionStrip(a,i,dark)}
-            <div class="bottom"><span class="pill ${dark?'sand':tones[i%4]}">${esc(kind)}</span>
-            ${act('event',icon('rise',17)+'推演','event-link'+(worked?' worked':''),`data-i="${i}" title="事态、暗流、幽默、情感与后续" aria-label="第 ${i+1} 则推演，事态、暗流、幽默、情感与后续"`)}
-            ${act('people',icon('group',17)+'可能性','person-link',`data-i="${i}"`)}</div>`;
+    // Reuse the buttons and icons when changing columns. Content still comes
+    // from the selected article, including its own flip and projection state.
+    function newsFrame(i) {
+        return `<article class="news" data-n="${i}">
+            <div class="meta"><span><b>${String(i+1).padStart(2,'0')}</b><span class="stamp"></span></span>
+            ${act('flip',icon('flip',20)+'<span>暗面</span>','flip',`data-i="${i}" aria-pressed="false"`)}</div>
+            <h3></h3>
+            <p class="copy"></p>
+            <div class="bottom"><span class="pill"></span>
+            ${act('event',icon('rise',17)+'推演','event-link',`data-i="${i}" title="事态、暗流、幽默、情感与后续" aria-label="第 ${i+1} 则推演，事态、暗流、幽默、情感与后续"`)}
+            ${act('people',icon('group',17)+'可能性','person-link',`data-i="${i}"`)}</div></article>`;
+    }
+    function writeNews(el,a,i,dark) {
+        const find=sel=>el.querySelector(sel);
+        const setText=(target,value)=>{if(target.textContent!==value)target.textContent=value??'';};
+        if(el.classList.contains('dark')!==dark){
+            el.classList.toggle('dark',dark);
+            find('.flip').setAttribute('aria-pressed',String(dark));
+            setText(find('.flip span'),dark?'明面':'暗面');
+        }
+        setText(find('.stamp'),dark?a.where+' · 暗面':a.when+' · '+a.where);
+        setText(find('h3'),a.title);
+        const body=find('.copy'),pill=find('.pill');
+        setText(body,dark?a.back:a.text);
+        setText(pill,dark?a.kind:a.tag);
+        const color='pill '+(dark?'sand':tones[i%4]);
+        if(pill.className!==color)pill.className=color;
+        find('.event-link').classList.toggle('worked',!!a.paths||!!a.endings?.length);
+        for(const old of el.querySelectorAll('.by,.lede,.seed,.projection-strip'))old.remove();
+        if(dark)body.insertAdjacentHTML('beforebegin','<div class="by">'+icon('quote',16)+'<span>'+esc(a.by)+'</span></div>');
+        else if(a.intro)body.insertAdjacentHTML('beforebegin','<p class="lede">'+esc(a.intro)+'</p>');
+        const extra=dark?a.aside:a.seed;
+        const below=(extra?'<div class="seed"><b>'+(dark?'追问':'取材')+'</b>'+esc(extra)+'</div>':'')+
+            (a.paths?projectionStrip(a,i,dark):'');
+        if(below)body.insertAdjacentHTML('afterend',below);
     }
     // The folded news card always prints the original text first.
     function projectionStrip(a,i,dark){
@@ -793,9 +877,9 @@ function launch() {
     }
     const pickerInfo={
         rise:['扩大影响范围','恢复原状'],
-        tide:['加深内部矛盾','只看原暗面'],
-        humor:['增添喜剧场面','撤去幽默'],
-        emotion:['加深人物牵绊','撤去情感']
+        tide:['增加内情层次','只看原暗面'],
+        humor:['调节喜剧深度','撤去幽默'],
+        emotion:['调节情感强度','撤去情感']
     };
     function eventPicker(a,which,active){
         const label=directionsByLayer[which],picked=active[which];
@@ -834,11 +918,11 @@ function launch() {
         const v=b.endCursor||0,end=b.endings[v],count=b.endings.length;
         return `<section class="case-block finish" id="result-ending">
             ${sectionHead('time','推演后续','假设结局')}
-            ${detailLine('谁来担责',end.duty)}
-            <div class="case-line"><b>谁来解决</b>
+            ${detailLine('谁来负责',end.duty)}
+            <div class="case-line"><b>谁来办，怎么办</b>
             ${end.actions.map(x=>`<div class="measure"><strong>${esc(x.who)}</strong><p class="copy">${esc(x.did)}</p><p class="outcome">${esc(x.result)}</p></div>`).join('')}</div>
             ${detailLine('波及范围',end.reach)}
-            ${detailLine('多久平息',end.settled)}
+            ${detailLine('何时告一段落',end.settled)}
             ${detailLine('留下的变化',end.legacy)}
             ${count>1?`<div class="page-history">${act('pastEnd',icon('left',16),'link','aria-label="上一个后续" data-i="-1"'+(v?'':' disabled'))}
                 后续 ${v+1} / ${count} ${act('pastEnd',icon('right',16),'link','aria-label="下一个后续" data-i="1"'+(v===count-1?' disabled':''))}</div>`:''}
@@ -859,7 +943,7 @@ function launch() {
             ${Object.keys(levels).map(k=>eventPicker(a,k,active)).join('')}
             <div class="event-actions">${act('ending',icon('time',16)+(b?.endings?.length?'查看后续':'推演后续'),'primary')}
             ${act('people',icon('group',17)+'人物可能性','secondary',`data-i="${state.item}"`)}</div>
-            <p class="case-tip">四项可自由搭配。首次点选会调用 API，带小点的档位可直接回看。</p>
+            <p class="case-tip">四项可自由搭配，每档都可能有好、坏或中性的走向。首次推演调用 API，带点的档位可回看。</p>
             ${up?`<section class="case-block" id="result-rise">
             ${sectionHead('rise',levels.rise[rise],'事态推演')}
             <h3 class="case-title">${esc(up.title)}</h3>
@@ -929,10 +1013,13 @@ function launch() {
             ${act('refresh','生成本栏 15 条','primary wide')}</div>`;
             return;
         }
-        pane.innerHTML=rows.map((a,i)=>{
-            const dark=state.flipped.has(idOf(state.idx,i));
-            return `<article class="news${dark?' dark':''}" data-n="${i}">${newsHTML(a,i,dark)}</article>`;
-        }).join('')+`<div class="footnote">${esc(viewIssue().place)} · 本栏完 ${act('top','回到最上面','link wide')}</div>`;
+        // Detach any card in mid-flip so its completion cannot affect the next column.
+        if(!pane.firstElementChild?.matches('.news')||pane.childElementCount!==rows.length+1||pane.querySelector('[data-animating]')){
+            pane.innerHTML=rows.map((_,i)=>newsFrame(i)).join('')+
+                `<div class="footnote"><span></span>${act('top','回到最上面','link wide')}</div>`;
+        }
+        rows.forEach((a,i)=>writeNews(pane.children[i],a,i,state.flipped.has(idOf(state.idx,i))));
+        $('.footnote span').textContent=(viewIssue().place||'')+' · 本栏完 ';
     }
     function flip(i) {
         const el=$('article[data-n="'+i+'"]'),a=selected()?.[i];
@@ -941,7 +1028,7 @@ function launch() {
         const on=!state.flipped.has(token);
         if(on)state.flipped.add(token);else state.flipped.delete(token);
         const replace=()=>{
-            el.classList.toggle('dark',on);el.innerHTML=newsHTML(a,i,on);
+            writeNews(el,a,i,on);
             delete el.dataset.animating;
         };
         if(!el.animate||matchMedia('(prefers-reduced-motion: reduce)').matches){replace();return;}
@@ -1026,9 +1113,15 @@ function launch() {
             header();
             message('已选「'+columns[idx].name+'」，请先定刊。');return;
         }
+        if(state.page==='feed'&&idx===state.idx&&selected()){
+            revealTab();queueDate();return;
+        }
         savePosition();
         state.stack=[];state.idx=idx;state.page='feed';
-        state.record.idx=idx;void storeRecord();
+        if(state.record.idx!==idx){
+            state.record.idx=idx;
+            void rememberColumn();
+        }
         message();render();revealTab();
         if(!selected())return refresh();
     }
@@ -1066,9 +1159,11 @@ function launch() {
             case 'new':return goDesk();
             case 'updateDesk':return goDesk(true);
             case 'save':return settingsDone();
+            case 'loadConnection':return loadConnection();
+            case 'clearConnection':return clearConnection(button);
             case 'models':return loadModelList();
-            case 'manage':modelList=null;changeMode();return manageKey();
-            case 'forget':remember(val('url'),'');$('#key').value='';modelList=null;changeMode();message('已清除本页该地址的密钥。');break;
+            case 'manage':modelList=null;$('#model').value='';changeMode();return manageKey();
+            case 'forget':remember(val('url'),'');$('#key').value='';$('#model').value='';modelList=null;changeMode();message('已清除本页该地址的密钥。');break;
             case 'resetFloat':cfg.pos=null;sync();placeFloat();message('浮标已复位。');break;
             case 'test':{
                 const now=configFromUI();
@@ -1158,14 +1253,16 @@ function launch() {
         hideChooser();
         const run=++epoch;
         job?.abort.abort();job=null;busy(false);message();
-        current=key;state=null;fold=null;
+        current=key;state=null;fold=null;headerKey=null;
+        clearTimeout(dateTimer);
         $('header').innerHTML=act('min',icon('close',22),'close','aria-label="缩小"');
         $('.bar').innerHTML='';$('footer').hidden=true;pane.innerHTML='<div class="blank">打开本地刊物…</div>';
         if(dialog.hidden) return;
         const shelfKey=key?'books.v1/'+dataKey(key):'';
-        const [record,local]=key?await Promise.all([getIssue(dataKey(key)),getIssue(shelfKey)]):[];
+        const [record,local,position]=key?await Promise.all([getIssue(dataKey(key)),getIssue(shelfKey),getIssue(positionKey(key))]):[];
         const rec=record||{title:'环世界'},shelf=local?.src?.list?local:{};
         if(run!==epoch)return;
+        if(rec.issue&&Number.isInteger(position?.idx)&&columns[position.idx])rec.idx=position.idx;
         state={record:rec,idx:rec.idx??0,item:0,page:rec.issue?'feed':'desk',stack:[],positions:{},
             flipped:new Set(),manual:shelf.manual||rec.manual||[],shelfKey,shelf,sources:shelf.src||null,
             choice:new Set(shelf.chosen||[]),omitted:new Set(shelf.omitted||[]),scan:0,cache:null};
@@ -1324,7 +1421,7 @@ function launch() {
             if(needSettings)hideChooser();
             if(needSettings&&state.page!=='settings')push('settings');
             else if(state.page==='desk'){savePosition();render();}
-            else void checkDate();
+            else if(state.page==='feed'){clearTimeout(dateTimer);void checkDate();}
         };
         if(!state||current!==chatKey(context()))changeChat().then(ready).catch(e=>message(e.message,true));
         else ready();
@@ -1356,7 +1453,7 @@ function launch() {
         if(t.id==='knotsLimit'){state.record.knotsLimit=Number(t.value);void storeRecord();}
         if(state?.page==='proof')rememberForm();
         else if(state?.page==='desk'&&(e.target.id==='dtone'||e.target.id==='dtoneText'))syncVoice();
-        if(t.id==='mode'){modelList=null;changeMode();message();}
+        if(t.id==='mode'){resetConnectionForm();message();}
         if(t.id==='modelSelect'&&t.value){
             $('#model').value=t.value;
             $('#modelSearch').value='';
@@ -1377,11 +1474,10 @@ function launch() {
         if(state?.page==='proof')rememberForm();
         else if(state?.page==='desk'&&(e.target.id==='dtone'||e.target.id==='dtoneText'))syncVoice();
         if(e.target.id==='url'||e.target.id==='key'){
+            if(e.target.id==='url'||val('modelSelect'))$('#model').value='';
             modelList=null;message();
-            if(e.target.id==='url'){
-                if(val('modelSelect')&&val('modelSelect')===val('model'))$('#model').value='';
-                $('#key').value='';changeMode();
-            }else drawModels();
+            if(e.target.id==='url')$('#key').value='';
+            changeMode();
         }
         if(e.target.id==='modelSearch')drawModels();
         if(e.target.id==='model'){
