@@ -289,4 +289,4 @@ footer [data-do=plan]{width:100%}
 .voice-fields select{background-color:#f6f8f2;border-color:#d5dfce}
 
 /* Hidden unless the optional appearance sheet succeeds. */
-.motif-hint{display:none}
+.motif-hint,.rail-inlay,.brand>svg+svg{display:none}

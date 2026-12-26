@@ -1,4 +1,4 @@
-import {evidence} from './sources.js?v=1.8.0';
+import {evidence} from './sources.js?v=1.8.1';
 
 export const columns=[
     ['综合','推荐 头条 快讯 热搜 本地 异地 追踪','值班主编，最值得当地读者知道的变化放前面。速报利落，追踪交代前因。'],

@@ -1,8 +1,8 @@
-import {context,chatKey,readSources,linkSources,material,recent,candidates,fingerprint,getIssue,putIssue,uid} from './sources.js?v=1.8.0';
-import {makeClient,defaults,profiles,remember,hasKey,endpoint,validateConfig,readModels} from './client.js?v=1.8.0';
-import {columns,themes,prepareBooks,bookInfo,planIssue,rawBooks,makeColumn,peopleFor,presets,voices,voiceOf,lens,scenario,branchFor,levels,directionsByLayer,chooseLayer,deriveEvent,articleFocus} from './press.js?v=1.8.0';
-import {openKnots,topicKnots} from './knots.js?v=1.8.0';
-import {icon,landscape,rail} from './art.js?v=1.8.0';
+import {context,chatKey,readSources,linkSources,material,recent,candidates,fingerprint,getIssue,putIssue,uid} from './sources.js?v=1.8.1';
+import {makeClient,defaults,profiles,remember,hasKey,endpoint,validateConfig,readModels} from './client.js?v=1.8.1';
+import {columns,themes,prepareBooks,bookInfo,planIssue,rawBooks,makeColumn,peopleFor,presets,voices,voiceOf,lens,scenario,branchFor,levels,directionsByLayer,chooseLayer,deriveEvent,articleFocus} from './press.js?v=1.8.1';
+import {openKnots,topicKnots} from './knots.js?v=1.8.1';
+import {icon,landscape,rail,railInlay} from './art.js?v=1.8.1';
 
 const NS='huanshijie_press';
 // UI-only keys, independent of the model's per-issue theme. Order mirrors the art sheets.
@@ -35,8 +35,8 @@ function launch() {
     const root=host.attachShadow({mode:'open'});
     const $=s=>root.querySelector(s);
     const cssURL=new URL('./style.css',import.meta.url);
-    cssURL.searchParams.set('v','1.8.0');
-    const skinURL=new URL('./skins.css?v=1.8.0',import.meta.url);
+    cssURL.searchParams.set('v','1.8.1');
+    const skinURL=new URL('./skins.css?v=1.8.1',import.meta.url);
     const style=`<link rel="stylesheet" href="${esc(cssURL.href)}"><link rel="stylesheet" href="${esc(skinURL.href)}">`;
     root.innerHTML=style+`<button type="button" class="float" aria-label="展开环世界，按住可拖动" title="打开环世界 · 按住拖动"><span class="float-face">${icon('paper',20)}</span></button>
     <section class="panel" role="dialog" aria-label="环世界社会讯息" tabindex="-1" hidden><aside><nav aria-label="栏目">${columns.map((c,i)=>
@@ -66,6 +66,18 @@ function launch() {
     }
     // This overlay never replaces the underlying form, article, or current reading position.
     const chooser=$('#skins'),chooseButton=$('.skin-toggle');
+    const inlay=document.createElement('i');
+    inlay.className='rail-inlay';
+    inlay.setAttribute('aria-hidden','true');
+    function markColumn(){
+        const key=dialog.dataset.skin,tab=nav.querySelector('.tab[aria-current=true]');
+        if(!key||!tab){inlay.remove();return;}
+        if(inlay.dataset.theme!==key){
+            inlay.innerHTML=railInlay(key);
+            inlay.dataset.theme=key;
+        }
+        if(inlay.parentNode!==tab)tab.append(inlay);
+    }
     const validSkin=key=>typeof key==='string'&&Object.prototype.hasOwnProperty.call(skins,key);
     const activeSkin=()=>validSkin(cfg.skin)?cfg.skin:'original';
     const artwork=new Set();
@@ -77,7 +89,7 @@ function launch() {
             const img=new window.Image();
             img.onload=()=>dialog.classList.add('has-'+name);
             img.onerror=()=>artwork.delete(name);
-            img.src=new URL('./'+name+'.webp?v=1.8.0',import.meta.url).href;
+            img.src=new URL('./'+name+'.webp?v=1.8.1',import.meta.url).href;
         }
     }
     function paint(){
@@ -87,8 +99,9 @@ function launch() {
             delete float.dataset.skin;
         }else{
             dialog.dataset.skin=float.dataset.skin=key;
-            if(!dialog.hidden)loadArt('buttons','turn','marks','rules');
+            if(!dialog.hidden)loadArt('turn','marks','rules');
         }
+        markColumn();
         chooseButton.title='更换皮肤 · '+skins[key];
     }
     const skinLink=root.querySelectorAll('link[rel=stylesheet]')[1];
@@ -191,10 +204,11 @@ function launch() {
     function header(){
         const issue=viewIssue(),d=state.page==='proof'?state.draft:issue;
         $('header').innerHTML=landscape(d?.theme||'river')+`<div class="heading">
-            ${act('rename',icon('paper',23)+'<span>'+esc(state.record.title)+'</span>',state.record.title==='环世界'?'brand imprint':'brand','title="点击更改刊名"')}
+            ${act('rename',icon('paper',23)+icon('cube',25)+'<span>'+esc(state.record.title)+'</span>',state.record.title==='环世界'?'brand imprint':'brand','title="点击更改刊名"')}
             ${act('min',icon('close',23),'close','aria-label="缩成半透明浮标" title="缩小"')}</div>
             ${act('issue','<span>'+esc(d?.time||'从聊天楼层确定时间')+'</span>'+icon('down',15),(d?.time?.length>12?'date long':'date'),'title="查看刊期或跟随最新楼层"')}`;
         tabs.forEach((tab,i)=>tab.setAttribute('aria-current',String(state.idx===i&&state.page!=='settings')));
+        markColumn();
         $('.gear').setAttribute('aria-current',String(state.page==='settings'));
     }
     async function checkDate(){
@@ -250,7 +264,7 @@ function launch() {
     }
     let modelList=null;
     function settings(){
-        bar('API 设置','<span class="release">v1.8.0</span>','back');
+        bar('API 设置','<span class="release">v1.8.1</span>','back');
         const c=context(), modes={direct:'自定义 API · 浏览器直连'};
         if(c.providerRequests?.send&&c.providerRequests?.createKeyButton&&c.providerRequests?.hasKey)modes.managed='自定义 API · 酒馆托管';
         if(typeof c.generateRaw==='function')modes.current='跟随酒馆当前连接';
